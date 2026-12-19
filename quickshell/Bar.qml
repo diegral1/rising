@@ -17,6 +17,7 @@ PanelWindow {
     signal toggleHome()
     signal toggleMedia()
     signal toggleAi()
+    signal toggleSoftware()
 
     property bool trayExpanded: false
     property bool leftAttached: false
@@ -453,6 +454,15 @@ PanelWindow {
                 Behavior on color { ColorAnimation { duration: 140 } }
                 Text { anchors.centerIn: parent; text: "󰚩"; font.family: Theme.fontFamily; font.pixelSize: 15; color: Theme.accent }
                 MouseArea { id: aiM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleAi() }
+            }
+
+            // Software Manager icon (right next to the AI button)
+            Rectangle {
+                implicitWidth: 24; implicitHeight: 24; radius: 7
+                color: swM.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
+                Behavior on color { ColorAnimation { duration: 140 } }
+                Text { anchors.centerIn: parent; text: "󰏖"; font.family: Theme.fontFamily; font.pixelSize: 14; color: Theme.accent }
+                MouseArea { id: swM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleSoftware() }
             }
 
             // Compact RAM-Chip System Monitor Icon (Accent purple + crisp readable number inside!)

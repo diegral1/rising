@@ -14,6 +14,7 @@ ShellRoot {
         if (except !== "home") home.open = false;
         if (except !== "media") media.open = false;
         if (except !== "ai") ai.open = false;
+        if (except !== "software") software.open = false;
         if (except !== "launcher") launcher.open = false;
         if (except !== "clipboard") clipboard.open = false;
         if (except !== "session") sessionMenu.open = false;
@@ -21,14 +22,18 @@ ShellRoot {
 
     Bar {
         id: bar
-        leftAttached: battery.open
-        rightAttached: monitor.open || home.open || media.open || ai.open || notifications.activeNotifs.length > 0
+        // `attached` (not `open`): the square bar corner must survive the
+        // whole close retract, or it rounds off while the panel is still
+        // shrinking beneath it and leaves a notch (see DropPanel).
+        leftAttached: battery.attached
+        rightAttached: monitor.attached || home.attached || media.attached || ai.attached || software.attached || notifications.activeNotifs.length > 0
         onToggleCalendar: { closeAll("calendar"); calendar.open = !calendar.open; }
         onToggleBattery: { closeAll("battery"); battery.open = !battery.open; }
         onToggleMonitor: { closeAll("monitor"); monitor.open = !monitor.open; }
         onToggleHome: { closeAll("home"); home.stickyMode = false; home.open = !home.open; }
         onToggleMedia: { closeAll("media"); media.open = !media.open; }
         onToggleAi: { closeAll("ai"); ai.open = !ai.open; }
+        onToggleSoftware: { closeAll("software"); software.open = !software.open; }
     }
 
     CalendarPopup { id: calendar }
@@ -77,6 +82,7 @@ ShellRoot {
     }
     MediaPanel { id: media }
     AiPanel { id: ai }
+    SoftwarePanel { id: software }
     Launcher { id: launcher }
     Clipboard { id: clipboard }
     SessionMenu { id: sessionMenu }
@@ -98,6 +104,7 @@ ShellRoot {
         function themes() { closeAll("themes"); wallCarousel.open = !wallCarousel.open; }
         function media() { closeAll("media"); media.open = !media.open; }
         function ai() { closeAll("ai"); ai.open = !ai.open; }
+        function software() { closeAll("software"); software.open = !software.open; }
         function osdVolume() { osd.showVolume(); }
         function osdBrightness() { osd.showBrightness(); }
         function mediaAction(act: string): void { bar.showMediaAction(act); }

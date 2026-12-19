@@ -40,6 +40,13 @@ PanelWindow {
     readonly property int wingSize: 16
 
     property bool _shown: false
+    // True from the moment of opening until the close retract has fully
+    // finished (_shown only drops via closeTimer, after shapeH reached 0).
+    // The Bar keys its square attached corner off this — keying it off
+    // `open` flipped the corner round the instant closing started, while
+    // the panel was still retracting underneath, leaving a notch cut
+    // between the bar corner and the panel edge.
+    readonly property bool attached: open || _shown
     // Auto-close on hover-leave only applies once the pointer has actually
     // entered the panel. Without this, a panel opened from the bar with
     // the cursor still on the icon could vanish (or desync) before a
@@ -185,7 +192,11 @@ PanelWindow {
     Item {
         anchors.fill: parent
         visible: drop.alignCenter
-        opacity: drop.open ? 1.0 : 0.0
+        // Keyed to _shown, not open: the fillet must stay opaque for the
+        // whole retract (it travels with the shape edge) and only go away
+        // once the shape is gone. Its height is clamped to shapeH below,
+        // so it reaches zero exactly with the panel — no leftover tab.
+        opacity: drop._shown ? 1.0 : 0.0
         Behavior on opacity {
             NumberAnimation {
                 duration: drop.open ? Theme.durationEffects : Theme.durationEffectsFast
@@ -196,7 +207,8 @@ PanelWindow {
 
         Canvas {
             id: wingL
-            width: drop.wingSize; height: drop.wingSize
+            width: drop.wingSize
+            height: Math.max(0, Math.min(drop.wingSize, drop.shapeH))
             x: drop.shapeWinX - drop.wingSize
             y: 0
             antialiasing: true
@@ -217,11 +229,16 @@ PanelWindow {
                 target: Theme
                 function onBgTranslucentChanged() { wingL.requestPaint(); }
             }
+            Connections {
+                target: drop
+                function onShapeHChanged() { wingL.requestPaint(); }
+            }
         }
 
         Canvas {
             id: wingR
-            width: drop.wingSize; height: drop.wingSize
+            width: drop.wingSize
+            height: Math.max(0, Math.min(drop.wingSize, drop.shapeH))
             x: drop.shapeWinX + drop.shapeW
             y: 0
             antialiasing: true
@@ -241,17 +258,24 @@ PanelWindow {
                 target: Theme
                 function onBgTranslucentChanged() { wingR.requestPaint(); }
             }
+            Connections {
+                target: drop
+                function onShapeHChanged() { wingR.requestPaint(); }
+            }
         }
     }
 
     Canvas {
         id: wingsCanvas
         visible: !drop.alignCenter
-        width: drop.wingSize; height: drop.wingSize
+        width: drop.wingSize
+        height: Math.max(0, Math.min(drop.wingSize, drop.shapeH))
         x: drop.alignLeft ? drop.shapeW : drop.shapeWinX - drop.wingSize
         y: 0
         antialiasing: true
-        opacity: drop.open ? 1.0 : 0.0
+        // _shown, not open — see the center wings above: opaque for the
+        // whole retract, gone (height 0) exactly when the shape is.
+        opacity: drop._shown ? 1.0 : 0.0
         Behavior on opacity {
             NumberAnimation {
                 duration: drop.open ? Theme.durationEffects : Theme.durationEffectsFast
@@ -292,6 +316,10 @@ PanelWindow {
         Connections {
             target: Theme
             function onBgTranslucentChanged() { wingsCanvas.requestPaint(); }
+        }
+        Connections {
+            target: drop
+            function onShapeHChanged() { wingsCanvas.requestPaint(); }
         }
     }
 

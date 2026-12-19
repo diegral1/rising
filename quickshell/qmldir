@@ -8,6 +8,7 @@ CalendarPopup 1.0 CalendarPopup.qml
 BatteryPanel 1.0 BatteryPanel.qml
 MonitorPanel 1.0 MonitorPanel.qml
 AiPanel 1.0 AiPanel.qml
+SoftwarePanel 1.0 SoftwarePanel.qml
 WallpaperCarousel 1.0 WallpaperCarousel.qml
 HomePanel 1.0 HomePanel.qml
 MediaPanel 1.0 MediaPanel.qml
