@@ -17,7 +17,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -178,17 +177,8 @@ APPS = [
         "id": "darkline",
         "name": "Darkline",
         "pkgs": ["darkline-bin", "darkline-git"],
-        "localBin": str(HOME / ".local/bin/darkline"),
-        "localLaunchCmd": str(HOME / ".local/bin/darkline-desktop"),
-        "githubRepo": "anomalyco/darkline",
-        "githubInstaller": "https://github.com/anomalyco/darkline/releases/latest/download/install.sh",
         "launchCmd": "darkline-desktop",
-        "iconNames": [
-            "anomaly.darkline",
-            "darkline",
-            str(HOME / ".local/share/icons/hicolor/256x256/apps/anomaly.darkline.png"),
-            str(HOME / ".local/share/icons/hicolor/scalable/apps/anomaly.darkline.svg"),
-        ],
+        "iconNames": ["anomaly.darkline", "darkline"],
         "availableChannels": [],
         "fallbackGlyph": "\U000F0226",  # file-pdf-box
     },
@@ -440,43 +430,9 @@ def _repo_updates_fakeroot(timeout=20):
         return None
 
 
-def local_bin_version(bin_path):
-    """Run '<bin> --version' and extract the version string."""
-    code, out = run_capture([bin_path, "--version"], timeout=5)
-    if code != 0 or not out.strip():
-        return ""
-    line = out.strip().splitlines()[0].strip()
-    parts = line.split()
-    return parts[-1] if len(parts) >= 2 else line
-
-
-def github_latest_version(repo, timeout=8):
-    """Fetch latest GitHub release tag via redirect Location (no API rate limit)."""
-    class _NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, req, fp, code, msg, headers, newurl):
-            return None
-
-    opener = urllib.request.build_opener(_NoRedirect)
-    req = urllib.request.Request(
-        f"https://github.com/{repo}/releases/latest",
-        method="HEAD",
-        headers={"User-Agent": "quickshell-software-ctl"},
-    )
-    try:
-        opener.open(req, timeout=timeout)
-    except urllib.error.HTTPError as e:
-        loc = e.headers.get("Location", "")
-        if "/releases/tag/" in loc:
-            tag = loc.rsplit("/releases/tag/", 1)[1].strip()
-            return tag[1:] if tag.startswith("v") else tag
-    except Exception:
-        pass
-    return None
-
-
-def collect_updates(fast, gh_repos=()):
+def collect_updates(fast):
     if fast:
-        return {}, {}, {}
+        return {}, {}
 
     def _repo_updates():
         if _which("checkupdates"):
@@ -494,12 +450,10 @@ def collect_updates(fast, gh_repos=()):
         _c, out = run_capture(["paru", "-Qua"], timeout=20)
         return parse_updates(out)
 
-    # Repo, AUR, and GitHub checks are independent network/disk waits: run in parallel.
-    gh_list = list(dict.fromkeys(gh_repos))
-    with ThreadPoolExecutor(max_workers=2 + len(gh_list)) as ex:
+    # Repo and AUR checks are independent network/disk waits: run in parallel.
+    with ThreadPoolExecutor(max_workers=2) as ex:
         f_repo = ex.submit(_repo_updates)
         f_aur = ex.submit(_aur_updates)
-        f_gh = {r: ex.submit(github_latest_version, r, 10) for r in gh_list}
         try:
             repo_updates = f_repo.result(timeout=25)
         except Exception:
@@ -508,15 +462,7 @@ def collect_updates(fast, gh_repos=()):
             aur_updates = f_aur.result(timeout=25)
         except Exception:
             aur_updates = {}
-        gh_updates = {}
-        for r, fut in f_gh.items():
-            try:
-                v = fut.result(timeout=12)
-                if v:
-                    gh_updates[r] = v
-            except Exception:
-                pass
-    return repo_updates, aur_updates, gh_updates
+    return repo_updates, aur_updates
 
 
 def build_status(fast):
@@ -530,78 +476,52 @@ def build_status(fast):
         full = installed_map()
         installed = {p: full[p] for p in wanted if p in full}
     ardia_ch = ardia_channel()
-
-    # Identify apps installed via local binary (not pacman) that track GitHub releases.
-    gh_repos = []
-    for spec in APPS:
-        if not any(p in installed for p in spec["pkgs"]):
-            lb = spec.get("localBin")
-            if lb and os.path.isfile(lb) and os.access(lb, os.X_OK) and spec.get("githubRepo"):
-                gh_repos.append(spec["githubRepo"])
-
-    repo_updates, aur_updates, gh_updates = collect_updates(fast, gh_repos)
+    repo_updates, aur_updates = collect_updates(fast)
     # paru -Qua also lists repo pkgs queued for the -Syu it implies; keep
     # repo detection authoritative there, AUR only for non-repo pkgs.
     apps = []
     for spec in APPS:
         pkg = next((p for p in spec["pkgs"] if p in installed), spec["pkgs"][0])
-        is_pacman = pkg in installed
-        local_bin = spec.get("localBin")
-        is_local = (
-            not is_pacman
-            and bool(local_bin)
-            and os.path.isfile(local_bin)
-            and os.access(local_bin, os.X_OK)
-        )
-        is_installed = is_pacman or is_local
+        version = installed.get(pkg, "")
+        is_installed = pkg in installed
         if not is_installed:
             # Only installed apps are shown (no fake "No instalado" rows).
             # A mid-channel-switch app reappears on the next status once
             # its target package finishes installing.
             continue
 
-        if is_local:
-            version = local_bin_version(local_bin)
-            channel = None
-            source = "GitHub"
-            latest = gh_updates.get(spec.get("githubRepo", ""))
-            upd_source = "github" if latest else None
-            launch_cmd = spec.get("localLaunchCmd", spec["launchCmd"])
+        channel_pkgs = spec.get("channelPkgs") or {}
+        if spec["id"] == "ardia":
+            channel = ardia_ch
+        elif channel_pkgs:
+            channel = next(
+                (ch for ch, ch_pkg in channel_pkgs.items() if ch_pkg == pkg),
+                None,
+            )
         else:
-            version = installed.get(pkg, "")
-            channel_pkgs = spec.get("channelPkgs") or {}
-            if spec["id"] == "ardia":
-                channel = ardia_ch
-            elif channel_pkgs:
-                channel = next(
-                    (ch for ch, ch_pkg in channel_pkgs.items() if ch_pkg == pkg),
-                    None,
-                )
-            else:
-                channel = None
-            source = static_source(pkg, spec["id"], channel)
-            launch_cmd = spec["launchCmd"]
+            channel = None
+        source = static_source(pkg, spec["id"], channel)
 
-            candidates = list(spec["pkgs"])
-            for extra in spec.get("updatePkgs", []):
-                if extra not in candidates:
-                    candidates.append(extra)
+        candidates = list(spec["pkgs"])
+        for extra in spec.get("updatePkgs", []):
+            if extra not in candidates:
+                candidates.append(extra)
 
-            latest = None
-            upd_source = None
+        latest = None
+        upd_source = None
+        for cand in candidates:
+            if cand in repo_updates:
+                latest, upd_source = repo_updates[cand], "repo"
+                break
+            if cand in aur_updates and source == "AUR":
+                latest, upd_source = aur_updates[cand], "aur"
+                break
+        # OpenCode desktop tracks the CLI package too: surface its update.
+        if latest is None and spec["id"] == "opencode":
             for cand in candidates:
-                if cand in repo_updates:
-                    latest, upd_source = repo_updates[cand], "repo"
-                    break
-                if cand in aur_updates and source == "AUR":
+                if cand in aur_updates:
                     latest, upd_source = aur_updates[cand], "aur"
                     break
-            # OpenCode desktop tracks the CLI package too: surface its update.
-            if latest is None and spec["id"] == "opencode":
-                for cand in candidates:
-                    if cand in aur_updates:
-                        latest, upd_source = aur_updates[cand], "aur"
-                        break
         has_update = bool(latest and latest != version)
 
         apps.append({
@@ -618,7 +538,7 @@ def build_status(fast):
             "availableChannels": list(spec["availableChannels"]),
             "iconPath": resolve_icon(spec["iconNames"]),
             "fallbackGlyph": spec["fallbackGlyph"],
-            "launchCmd": launch_cmd,
+            "launchCmd": spec["launchCmd"],
             "_updSource": upd_source if has_update else None,
         })
 
@@ -688,12 +608,7 @@ def cmd_update(target):
             if rc != 0:
                 return rc
         return 0
-    installed = installed_map()
-    if not any(p in installed for p in spec["pkgs"]) and spec.get("githubInstaller"):
-        print(f"Updating {spec['name']} via GitHub installer…", flush=True)
-        url = spec["githubInstaller"]
-        return run_stream(["sh", "-c", f"curl -fsSL {shlex.quote(url)} | sh"])
-    pkg = next((p for p in spec["pkgs"] if p in installed), spec["pkgs"][0])
+    pkg = resolve_pkg(spec)
     print(f"Updating {spec['name']} ({pkg})…", flush=True)
     if is_repo_pkg(pkg):
         rc = run_stream(["sudo", "-n", "pacman", "-Sy", "--noconfirm"])
@@ -833,13 +748,7 @@ def cmd_launch(app_id):
     if not spec:
         print(f"error: unknown app: {app_id}", flush=True)
         return 1
-    cmd = spec["launchCmd"]
-    local_cmd = spec.get("localLaunchCmd")
-    if local_cmd and os.path.isfile(local_cmd) and os.access(local_cmd, os.X_OK):
-        installed = local_installed(spec["pkgs"]) or {}
-        if not any(p in installed for p in spec["pkgs"]):
-            cmd = local_cmd
-    argv = shlex.split(cmd)
+    argv = shlex.split(spec["launchCmd"])
     if not argv:
         return 1
     try:
