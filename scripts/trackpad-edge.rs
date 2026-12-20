@@ -9,7 +9,9 @@
 //! - Right edge (X >= 87%): vertical slide -> volume +/- (wpctl) + Quickshell OSD
 //! - Left edge  (X <= 13%): vertical slide -> brightness +/- (brightnessctl) + Quickshell OSD
 //! - Top edge   (Y <= 16%): horizontal slide -> next/prev track (playerctl) + Quickshell OSD
-//!                          double-tap -> play/pause + Quickshell OSD
+//!                          double-tap -> play/pause, scoped ONLY to the music player shown
+//!                          in the Media Viewer (Bar.qml `activeMedia` allowlist, same scope
+//!                          as cava-music.py) + Quickshell OSD; never generic players
 //! - Center: normal cursor use; sliding from center to any edge NEVER triggers a gesture.
 //!
 //! Why v3 cannot permanently wedge:
@@ -32,7 +34,7 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::ffi::CString;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::mem::size_of;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -1060,6 +1062,124 @@ fn run_cmd_timeout(prog: &str, args: &[&str], timeout: Duration) -> bool {
     }
 }
 
+/// Capture stdout with the same timeout discipline as `run_cmd_timeout`.
+/// A reader thread drains the pipe so a chatty child cannot deadlock it.
+fn run_cmd_capture(prog: &str, args: &[&str], timeout: Duration) -> Option<String> {
+    let mut child = Command::new(prog)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let mut pipe = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        let mut s = String::new();
+        let _ = pipe.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() {
+                    let _ = rx.recv_timeout(Duration::from_millis(200));
+                    return None;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                return rx.recv_timeout(remaining).ok();
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    log_line(&format!("action timeout: killed {prog} after {:?}", timeout));
+                    return None;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Music-only player resolution (top-edge double-tap play/pause)
+// Scope mirrors Bar.qml `activeMedia` / MediaPanel.qml `player` and
+// cava-music.py: browsers, mpv and vlc are denied; only allowlisted music
+// players are eligible. Generic `playerctl` (first available player) must
+// never be toggled by the double-tap -- it would hit a browser video.
+// ============================================================================
+
+const MUSIC_DENY: &[&str] = &["chrom", "ardia", "firefox", "brave", "zen", "mpv", "vlc"];
+const MUSIC_ALLOW: &[&str] = &[
+    "spotifast", "zapfast", "spotify", "mpd", "music", "cider", "amberol", "rhythmbox",
+];
+
+fn is_music_player_name(name: &str) -> bool {
+    let low = name.to_lowercase();
+    if MUSIC_DENY.iter().any(|d| low.contains(d)) {
+        return false;
+    }
+    MUSIC_ALLOW.iter().any(|a| low.contains(a))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PlayerInfo {
+    name: String,
+    status: String,
+    title: String,
+}
+
+/// Mirror Bar.qml `activeMedia`: first Playing music player wins, else the
+/// first music player with a track title. Denied/generic players never win.
+fn pick_music_player(players: &[PlayerInfo]) -> Option<&str> {
+    let mut first_with_track: Option<&str> = None;
+    for p in players {
+        if !is_music_player_name(&p.name) {
+            continue;
+        }
+        if p.status == "Playing" {
+            return Some(&p.name);
+        }
+        if first_with_track.is_none() && !p.title.trim().is_empty() {
+            first_with_track = Some(&p.name);
+        }
+    }
+    first_with_track
+}
+
+fn resolve_music_player(timeout: Duration) -> Option<String> {
+    let list = run_cmd_capture("playerctl", &["-l"], timeout)?;
+    let mut infos = Vec::new();
+    for name in list.lines() {
+        let name = name.trim();
+        if name.is_empty() || !is_music_player_name(name) {
+            continue;
+        }
+        let status =
+            run_cmd_capture("playerctl", &["-p", name, "status"], timeout).unwrap_or_default();
+        let title = run_cmd_capture(
+            "playerctl",
+            &["-p", name, "metadata", "--format", "{{title}}"],
+            timeout,
+        )
+        .unwrap_or_default();
+        infos.push(PlayerInfo {
+            name: name.to_string(),
+            status: status.trim().to_string(),
+            title,
+        });
+    }
+    pick_music_player(&infos).map(|s| s.to_string())
+}
+
 fn execute_action(act: Action) {
     let timeout = Duration::from_secs(2);
     log_line(&format!("action: {}", act.label()));
@@ -1095,8 +1215,21 @@ fn execute_action(act: Action) {
             }
         }
         Action::MediaPlayPause => {
-            if run_cmd_timeout("playerctl", &["play-pause"], timeout) {
-                run_cmd_timeout("qs", &["ipc", "call", "shell", "mediaAction", "play"], timeout);
+            // Scoped ONLY to the music player shown in the Media Viewer /
+            // cava. No eligible music player -> do nothing (never fall
+            // back to generic playerctl, which targets e.g. a browser).
+            match resolve_music_player(timeout) {
+                Some(player) => {
+                    log_line(&format!("action: media play-pause -> {player}"));
+                    if run_cmd_timeout("playerctl", &["-p", &player, "play-pause"], timeout) {
+                        run_cmd_timeout(
+                            "qs",
+                            &["ipc", "call", "shell", "mediaAction", "play"],
+                            timeout,
+                        );
+                    }
+                }
+                None => log_line("action: media play-pause skipped (no music player)"),
             }
         }
     }
@@ -1521,6 +1654,13 @@ fn main() {
         cmd_list_devices();
         return;
     }
+    if args.iter().any(|a| a == "--print-music-player") {
+        match resolve_music_player(Duration::from_secs(2)) {
+            Some(p) => println!("{p}"),
+            None => println!("none"),
+        }
+        return;
+    }
 
     unsafe {
         sys::signal(sys::SIGINT, handle_signal);
@@ -1810,5 +1950,69 @@ mod tests {
         let out2 = eng.on_silence_check(&snap1(61, 0.92, 0.44), 16.2, 4.1);
         assert!(!eng.has_active_session());
         assert!(out2.logs.iter().any(|l| l.contains("force touch-up")));
+    }
+
+    fn player(name: &str, status: &str, title: &str) -> PlayerInfo {
+        PlayerInfo {
+            name: name.to_string(),
+            status: status.to_string(),
+            title: title.to_string(),
+        }
+    }
+
+    #[test]
+    fn pick_music_player_ignores_playing_browser_video() {
+        // Live case: chromium video Playing must never win over the
+        // paused music player shown in the Media Viewer.
+        let players = vec![
+            player("chromium.instance1084769", "Playing", "some video"),
+            player("spotifast", "Paused", "Be My Lover"),
+        ];
+        assert_eq!(pick_music_player(&players), Some("spotifast"));
+    }
+
+    #[test]
+    fn pick_music_player_playing_wins_else_first_with_track() {
+        // A later Playing music player beats an earlier paused one with a track.
+        let players = vec![
+            player("spotify", "Paused", "old track"),
+            player("zapfast", "Playing", "current track"),
+        ];
+        assert_eq!(pick_music_player(&players), Some("zapfast"));
+
+        // Nobody playing: fall back to first music player with a title
+        // (so the double-tap can resume what the Media Viewer shows).
+        let players = vec![
+            player("mpv", "Playing", "movie"),
+            player("spotifast", "Paused", "Be My Lover"),
+            player("spotify", "Paused", "other track"),
+        ];
+        assert_eq!(pick_music_player(&players), Some("spotifast"));
+    }
+
+    #[test]
+    fn pick_music_player_none_when_no_music_player_with_track() {
+        // Only denied players.
+        let players = vec![
+            player("chromium", "Playing", "video"),
+            player("vlc", "Playing", "movie"),
+        ];
+        assert_eq!(pick_music_player(&players), None);
+
+        // Allowlisted but no track loaded and not playing -> nothing to toggle.
+        let players = vec![player("spotifast", "Stopped", "")];
+        assert_eq!(pick_music_player(&players), None);
+
+        // Deny beats allow on the same name, matching Bar.qml order.
+        let players = vec![player("chrom-music", "Playing", "video")];
+        assert_eq!(pick_music_player(&players), None);
+    }
+
+    #[test]
+    fn pick_music_player_allowlist_is_case_insensitive() {
+        let players = vec![player("Spotify", "Playing", "song")];
+        assert_eq!(pick_music_player(&players), Some("Spotify"));
+        assert!(is_music_player_name("org.mpris.Spotifast"));
+        assert!(!is_music_player_name("firefox.instance1"));
     }
 }
