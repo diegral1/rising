@@ -9,6 +9,7 @@ Subcommands:
 """
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
@@ -183,6 +185,18 @@ APPS = [
         "fallbackGlyph": "\U000F0226",  # file-pdf-box
     },
     {
+        # Local pacman package built from Anomaly's signed Linux .deb
+        # (no AUR/repo package exists); updates go through update_crypt().
+        "id": "crypt",
+        "name": "Crypt",
+        "description": "Local-first email client (Anomaly)",
+        "pkgs": ["crypt-bin"],
+        "launchCmd": "crypt",
+        "iconNames": ["ly.anoma.inbox", "/usr/share/crypt/web/icon.png"],
+        "availableChannels": [],
+        "fallbackGlyph": "\U000F01EE",  # email
+    },
+    {
         "id": "epic",
         "name": "Epic Games",
         "pkgs": ["epic-games-launcher-bin"],
@@ -334,6 +348,10 @@ def static_source(pkg, app_id, channel):
     """Derive the display source without any pacman -Si/-Qm lookup."""
     if app_id == "ardia":
         return f"ardia-{channel}" if channel else "ardia"
+    if app_id == "crypt":
+        # Built locally from Anomaly's .deb (see update_crypt); never in
+        # a repo or the AUR, so it cannot be labelled either.
+        return "local"
     if pkg in ("spotifast", "zapfast"):
         return "plenty"
     if pkg in AUR_PKGS:
@@ -430,9 +448,35 @@ def _repo_updates_fakeroot(timeout=20):
         return None
 
 
-def collect_updates(fast):
+CRYPT_FEED_URL = "https://anoma.ly/release/crypt/desktop/stable.json"
+
+
+def _crypt_feed(timeout=10):
+    """(stable version, linux-x64-deb target) from Anomaly's release feed,
+    or (None, None) on any failure. The feed is the same one Crypt's own
+    built-in updater polls; target carries url/size/sha256 of the .deb."""
+    try:
+        with urllib.request.urlopen(CRYPT_FEED_URL, timeout=timeout) as r:
+            feed = json.load(r)
+    except Exception:
+        return None, None
+    if feed.get("schema") != 1 or feed.get("app") != "crypt":
+        return None, None
+    release = feed.get("release") or {}
+    version = release.get("version") or ""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        return None, None
+    target = (release.get("targets") or {}).get("linux-x64-deb") or {}
+    if not re.fullmatch(
+        r"/release/crypt/files/[0-9a-f]{64}/[A-Za-z0-9._-]+", target.get("url", "")
+    ):
+        return version, None
+    return version, target
+
+
+def collect_updates(fast, want_crypt=False):
     if fast:
-        return {}, {}
+        return {}, {}, None
 
     def _repo_updates():
         if _which("checkupdates"):
@@ -450,10 +494,11 @@ def collect_updates(fast):
         _c, out = run_capture(["paru", "-Qua"], timeout=20)
         return parse_updates(out)
 
-    # Repo and AUR checks are independent network/disk waits: run in parallel.
-    with ThreadPoolExecutor(max_workers=2) as ex:
+    # Repo, AUR and Crypt-feed checks are independent waits: run in parallel.
+    with ThreadPoolExecutor(max_workers=3) as ex:
         f_repo = ex.submit(_repo_updates)
         f_aur = ex.submit(_aur_updates)
+        f_crypt = ex.submit(lambda: _crypt_feed(timeout=8)[0]) if want_crypt else None
         try:
             repo_updates = f_repo.result(timeout=25)
         except Exception:
@@ -462,7 +507,13 @@ def collect_updates(fast):
             aur_updates = f_aur.result(timeout=25)
         except Exception:
             aur_updates = {}
-    return repo_updates, aur_updates
+        crypt_latest = None
+        if f_crypt is not None:
+            try:
+                crypt_latest = f_crypt.result(timeout=12)
+            except Exception:
+                crypt_latest = None
+    return repo_updates, aur_updates, crypt_latest
 
 
 def build_status(fast):
@@ -476,7 +527,9 @@ def build_status(fast):
         full = installed_map()
         installed = {p: full[p] for p in wanted if p in full}
     ardia_ch = ardia_channel()
-    repo_updates, aur_updates = collect_updates(fast)
+    repo_updates, aur_updates, crypt_latest = collect_updates(
+        fast, want_crypt="crypt-bin" in installed
+    )
     # paru -Qua also lists repo pkgs queued for the -Syu it implies; keep
     # repo detection authoritative there, AUR only for non-repo pkgs.
     apps = []
@@ -522,6 +575,14 @@ def build_status(fast):
                 if cand in aur_updates:
                     latest, upd_source = aur_updates[cand], "aur"
                     break
+        # Crypt is a local .deb-built package; its latest stable version
+        # comes from Anomaly's release feed, not pacman/paru. Compare
+        # against the pkgver without pkgrel: the feed version has none
+        # while the local db reports e.g. "0.2.2-1".
+        if latest is None and spec["id"] == "crypt" and crypt_latest:
+            installed_base = version.rsplit("-", 1)[0] if "-" in version else version
+            if crypt_latest != installed_base:
+                latest, upd_source = crypt_latest, "local"
         has_update = bool(latest and latest != version)
 
         apps.append({
@@ -544,6 +605,7 @@ def build_status(fast):
 
     repo_n = sum(1 for a in apps if a["hasUpdate"] and a["_updSource"] == "repo")
     aur_n = sum(1 for a in apps if a["hasUpdate"] and a["_updSource"] == "aur")
+    local_n = sum(1 for a in apps if a["hasUpdate"] and a["_updSource"] == "local")
     for a in apps:
         a.pop("_updSource", None)
     return {
@@ -551,17 +613,18 @@ def build_status(fast):
         "totalUpdates": sum(1 for a in apps if a["hasUpdate"]),
         "repoUpdates": repo_n,
         "aurUpdates": aur_n,
+        "localUpdates": local_n,
         "checkedAt": datetime.now(timezone.utc).isoformat(),
     }
 
 
 # ---------------------------------------------------------------- actions
 
-def run_stream(cmd):
+def run_stream(cmd, cwd=None):
     print("\n$ " + shlex.join(cmd), flush=True)
     try:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             text=True, bufsize=1)
+                             text=True, bufsize=1, cwd=cwd)
     except OSError as e:
         print(f"error: cannot run {cmd[0]}: {e}", flush=True)
         return 1
@@ -578,6 +641,86 @@ def is_repo_pkg(pkg):
 def resolve_pkg(spec):
     installed = installed_map()
     return next((p for p in spec["pkgs"] if p in installed), spec["pkgs"][0])
+
+
+CRYPT_PKGBUILD = """pkgname=crypt-bin
+pkgver=__VERSION__
+pkgrel=1
+pkgdesc="Crypt desktop email client (Anomaly)"
+arch=('x86_64')
+url="https://anoma.ly/crypt/"
+license=('custom')
+depends=('glibc' 'dbus' 'fontconfig' 'freetype2' 'harfbuzz' 'libxcb'
+         'libxkbcommon' 'libxkbcommon-x11' 'openssl' 'sqlite' 'wayland'
+         'xdg-utils')
+optdepends=('vulkan-icd-loader: Vulkan rendering'
+            'libglvnd: OpenGL rendering')
+source=("Crypt-linux-x64.deb")
+sha256sums=('__SHA256SUM__')
+noextract=("Crypt-linux-x64.deb")
+
+package() {
+    local data
+    data=$(bsdtar -tf "$startdir/Crypt-linux-x64.deb" | grep -E '^data\\.tar\\.' | head -n 1)
+    bsdtar -xOf "$startdir/Crypt-linux-x64.deb" "$data" | bsdtar -xpf - -C "$pkgdir"
+    ln -s inbox "$pkgdir/usr/bin/crypt"
+}
+"""
+
+
+def update_crypt():
+    """Update Crypt (stable) from Anomaly's signed release feed.
+
+    Crypt ships no Arch package (no repo/AUR entry), so — like the original
+    manual install — download the official linux-x64 .deb, verify it
+    against the feed's size/SHA-256, rebuild it as a local pacman package
+    with makepkg (bsdtar unpacks the .deb's data.tar.*, no dpkg-deb
+    needed) and install it with pacman -U. Anomaly's own in-app updater
+    never overwrites package-manager installs, so this is the update path.
+    """
+    version, target = _crypt_feed(timeout=15)
+    if not version or not target:
+        print("error: could not read the Crypt release feed (anoma.ly)", flush=True)
+        return 1
+    sha256 = target.get("sha256", "")
+    size = target.get("size", 0)
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256) or not isinstance(size, int) or size <= 0:
+        print("error: malformed Crypt feed target", flush=True)
+        return 1
+    installed_ver = installed_map().get("crypt-bin", "")
+    installed_base = installed_ver.rsplit("-", 1)[0] if "-" in installed_ver else installed_ver
+    if installed_base == version:
+        print(f"Crypt {version} is already the latest stable.", flush=True)
+        return 0
+    print(f"Updating Crypt ({installed_ver or '?'} -> {version})…", flush=True)
+    tmp = Path(tempfile.mkdtemp(prefix="crypt-update-"))
+    try:
+        deb = tmp / "Crypt-linux-x64.deb"
+        url = "https://anoma.ly" + target["url"]
+        rc = run_stream(["curl", "-fSL", "--retry", "3", "-o", str(deb), url])
+        if rc != 0:
+            return rc
+        if deb.stat().st_size != size:
+            print(f"error: Crypt .deb size mismatch ({deb.stat().st_size} != {size})", flush=True)
+            return 1
+        digest = hashlib.sha256(deb.read_bytes()).hexdigest()
+        if digest != sha256:
+            print(f"error: Crypt .deb SHA-256 mismatch ({digest} != {sha256})", flush=True)
+            return 1
+        pkgbuild = tmp / "PKGBUILD"
+        pkgbuild.write_text(
+            CRYPT_PKGBUILD.replace("__VERSION__", version).replace("__SHA256SUM__", sha256)
+        )
+        rc = run_stream(["makepkg", "-f", "--noconfirm"], cwd=str(tmp))
+        if rc != 0:
+            return rc
+        built = sorted(tmp.glob(f"crypt-bin-{version}-1-*.pkg.tar.zst"))
+        if not built:
+            print("error: makepkg did not produce the crypt-bin package", flush=True)
+            return 1
+        return run_stream(["sudo", "-n", "pacman", "-U", "--noconfirm", str(built[0])])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def cmd_update(target):
@@ -608,6 +751,8 @@ def cmd_update(target):
             if rc != 0:
                 return rc
         return 0
+    if spec["id"] == "crypt":
+        return update_crypt()
     pkg = resolve_pkg(spec)
     print(f"Updating {spec['name']} ({pkg})…", flush=True)
     if is_repo_pkg(pkg):

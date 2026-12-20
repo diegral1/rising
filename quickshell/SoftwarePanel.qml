@@ -15,6 +15,7 @@ DropPanel {
     property int totalUpdates: 0
     property int repoUpdates: 0
     property int aurUpdates: 0
+    property int localUpdates: 0
     property bool checking: false
     property string filter: "apps" // "apps" | "updates"
     property string expandedId: ""
@@ -43,6 +44,7 @@ DropPanel {
                 swWin.totalUpdates = d.totalUpdates || 0;
                 swWin.repoUpdates = d.repoUpdates || 0;
                 swWin.aurUpdates = d.aurUpdates || 0;
+                swWin.localUpdates = d.localUpdates || 0;
                 return true;
             }
         } catch (e) {
@@ -296,6 +298,7 @@ DropPanel {
                 Text {
                     visible: !swWin.checking && swWin.apps.length > 0
                     text: swWin.repoUpdates + " repo · " + swWin.aurUpdates + " AUR"
+                          + (swWin.localUpdates > 0 ? " · " + swWin.localUpdates + " local" : "")
                     font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.textMuted; opacity: 0.8
                 }
             }
