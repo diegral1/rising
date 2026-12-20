@@ -17,7 +17,7 @@ Personal Linux workstation configuration running **CachyOS (`x86-64-v4`)** on an
 | **RGB Hardware** | Custom `rgb-backlight` DKMS kernel module (MSI MysticLight keyboard + Razer Viper Mini) |
 | **Terminal & Prompt** | `ghostty` + `starship` + `fastfetch` (CachyOS ASCII) + `btop` — all dynamically theme-synced |
 | **Voice Dictation** | `hex` (`hex-bin`) + `hex-ptt.py` (Shift+Space push-to-talk with reactive RGB blackout) |
-| **Browser & Apps** | Ardia Browser (stable), Spotifast, ZapFast, Discord Phoenix, Draw, T3 Code |
+| **Browser & Apps** | Ardia Browser (stable), Spotifast, ZapFast, YapFast (Rust Discord client, ~60 MB RAM), Draw, Crypt (Anomaly local-first email client, tracked in the Software Center from Anomaly's signed release feed), T3 Code |
 
 ---
 
@@ -36,7 +36,7 @@ Personal Linux workstation configuration running **CachyOS (`x86-64-v4`)** on an
 - **`Launcher.qml`** — Centered app launcher with fuzzy search and inline calculator (`=2+2`).
 - **`Clipboard.qml`** — Cursor-anchored `cliphist` history with real image thumbnail previews.
 - **`Notifications.qml` & `Osd.qml`** — Connected top-right notification stack and floating bottom-center OSD (Volume, Brightness, and live D-Bus Bluetooth connect/disconnect).
-- **`theme-ctl.sh`** — Single source of truth that updates Quickshell, `hyprlock`, `ghostty` (live `SIGUSR2` reload), `btop` (`SIGUSR2`), `fastfetch`, `starship`, keyboard/mouse RGB, and syncs the theme to T3 Code, ZapFast, and Ardia simultaneously.
+- **`theme-ctl.sh`** — Single source of truth that updates Quickshell, `hyprlock`, `ghostty` (live `SIGUSR2` reload), `btop` (`SIGUSR2`), `fastfetch`, `starship`, keyboard/mouse RGB, and syncs the theme to T3 Code, ZapFast, Ardia, and YapFast (hot-applied live via a `--theme-dev` folder + user-local desktop entry) simultaneously.
 
 ---
 
