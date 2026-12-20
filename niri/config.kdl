@@ -304,37 +304,19 @@ blur {
     saturation 1.15
 }
 
+// Quickshell panels are SOLID: no blur/xray background effects, only the
+// corner geometry below.
 layer-rule {
     match namespace="^quickshell-bar$"
     geometry-corner-radius 12
-    background-effect {
-        blur true
-        xray true
-    }
 }
 
 layer-rule {
     match namespace="^quickshell-panel$"
     geometry-corner-radius 0 0 18 18
-    background-effect {
-        blur true
-        xray true
-    }
 }
 
 layer-rule {
     match namespace="^quickshell-osd$"
     geometry-corner-radius 22
-    background-effect {
-        blur true
-        xray true
-    }
-}
-
-layer-rule {
-    match namespace="^quickshell-glass$"
-    background-effect {
-        blur true
-        xray true
-    }
 }
