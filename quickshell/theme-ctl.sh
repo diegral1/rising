@@ -785,7 +785,11 @@ css = "\n".join([
     '.messages-timeline-scroll, [data-timeline-row-kind] { background: transparent !important; }',
     '.chat-markdown { text-shadow: 0 1px 2px rgba(0,0,0,0.55); }',
     f'[data-user-message-bubble] {{ background: {rgba(bubble_hex, 0.58)} !important; backdrop-filter: {panel_blur}; -webkit-backdrop-filter: {panel_blur}; border-color: {panel_border} !important; }}',
-    f'[data-slot="composer-host"] {{ background: {panel_bg} !important; backdrop-filter: {panel_blur} !important; -webkit-backdrop-filter: {panel_blur} !important; border-color: {panel_border} !important; box-shadow: none !important; }}',
+    '[data-slot="composer-shell"], [data-chat-composer-form], [data-chat-composer-main-surface] { background: transparent !important; border-color: transparent !important; box-shadow: none !important; --chat-composer-glass-surface: transparent !important; }',
+    '[data-slot="composer-shell"]::before, [data-slot="composer-host"]::before, [data-slot="composer-host"]::after { content: none !important; display: none !important; background: none !important; }',
+    f'[data-slot="composer-host"] {{ background: {panel_bg} !important; backdrop-filter: {panel_blur} !important; -webkit-backdrop-filter: {panel_blur} !important; border: 1px solid {panel_border} !important; border-radius: 1rem !important; box-shadow: none !important; }}',
+    '[data-slot="composer-context-strip"], [data-slot="composer-context-strip"]::before, [data-slot="composer-context-strip"]::after { background: transparent !important; background-image: none !important; border-color: transparent !important; box-shadow: none !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }',
+    '[data-slot="composer-context-strip"] { text-shadow: 0 1px 2px rgba(0,0,0,0.65); padding-top: 0.45rem !important; }',
     f'[data-thread-details-card] {{ background: {panel_bg} !important; backdrop-filter: {panel_blur} !important; -webkit-backdrop-filter: {panel_blur} !important; border-color: {panel_border} !important; box-shadow: none !important; }}',
     f'.chat-markdown-codeblock {{ background: {rgba(code_rgba_hex, 0.78)} !important; }}',
 ])
