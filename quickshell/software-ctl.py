@@ -12,6 +12,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -449,6 +450,64 @@ def _repo_updates_fakeroot(timeout=20):
 
 
 CRYPT_FEED_URL = "https://anoma.ly/release/crypt/desktop/stable.json"
+DARKLINE_FEED_URL = "https://anoma.ly/release/darkline/desktop/stable.json"
+
+
+def _version_newer(candidate, installed):
+    """True when dotted numeric candidate > installed (ignores v prefix/pkgrel)."""
+    def parse(v):
+        base = (v or "").lstrip("v").split("-", 1)[0]
+        parts = base.split(".")
+        if not parts or not all(p.isdigit() for p in parts):
+            return None
+        return tuple(int(p) for p in parts)
+
+    c, i = parse(candidate), parse(installed)
+    if c is None or i is None:
+        return False
+    n = max(len(c), len(i))
+    return c + (0,) * (n - len(c)) > i + (0,) * (n - len(i))
+
+
+def _darkline_arch():
+    """(release feed target key, Arch pkgarch) for this machine, or Nones."""
+    m = platform.machine().lower()
+    if m in ("x86_64", "amd64"):
+        return "linux-x64", "x86_64"
+    if m in ("aarch64", "arm64"):
+        return "linux-arm64", "aarch64"
+    return None, None
+
+
+def _darkline_feed(timeout=10):
+    """(stable version, linux-x64/arm64 target) from Anomaly's release feed,
+    or (None, None) on any failure. The AUR darkline-bin package can lag
+    upstream stable releases, so the feed is the update source of truth."""
+    key, _arch = _darkline_arch()
+    if not key:
+        return None, None
+    try:
+        with urllib.request.urlopen(DARKLINE_FEED_URL, timeout=timeout) as r:
+            feed = json.load(r)
+    except Exception:
+        return None, None
+    if (
+        feed.get("schema") != 1
+        or feed.get("app") != "darkline"
+        or feed.get("artifact") != "desktop"
+        or feed.get("channel") != "stable"
+    ):
+        return None, None
+    release = feed.get("release") or {}
+    version = release.get("version") or ""
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        return None, None
+    target = (release.get("targets") or {}).get(key) or {}
+    if not re.fullmatch(
+        r"/release/darkline/files/[0-9a-f]{64}/[A-Za-z0-9._-]+", target.get("url", "")
+    ):
+        return version, None
+    return version, target
 
 
 def _crypt_feed(timeout=10):
@@ -474,9 +533,9 @@ def _crypt_feed(timeout=10):
     return version, target
 
 
-def collect_updates(fast, want_crypt=False):
+def collect_updates(fast, want_crypt=False, want_darkline=False):
     if fast:
-        return {}, {}, None
+        return {}, {}, None, None
 
     def _repo_updates():
         if _which("checkupdates"):
@@ -495,10 +554,11 @@ def collect_updates(fast, want_crypt=False):
         return parse_updates(out)
 
     # Repo, AUR and Crypt-feed checks are independent waits: run in parallel.
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=4) as ex:
         f_repo = ex.submit(_repo_updates)
         f_aur = ex.submit(_aur_updates)
         f_crypt = ex.submit(lambda: _crypt_feed(timeout=8)[0]) if want_crypt else None
+        f_darkline = ex.submit(lambda: _darkline_feed(timeout=8)[0]) if want_darkline else None
         try:
             repo_updates = f_repo.result(timeout=25)
         except Exception:
@@ -513,7 +573,13 @@ def collect_updates(fast, want_crypt=False):
                 crypt_latest = f_crypt.result(timeout=12)
             except Exception:
                 crypt_latest = None
-    return repo_updates, aur_updates, crypt_latest
+        darkline_latest = None
+        if f_darkline is not None:
+            try:
+                darkline_latest = f_darkline.result(timeout=12)
+            except Exception:
+                darkline_latest = None
+    return repo_updates, aur_updates, crypt_latest, darkline_latest
 
 
 def build_status(fast):
@@ -527,8 +593,10 @@ def build_status(fast):
         full = installed_map()
         installed = {p: full[p] for p in wanted if p in full}
     ardia_ch = ardia_channel()
-    repo_updates, aur_updates, crypt_latest = collect_updates(
-        fast, want_crypt="crypt-bin" in installed
+    repo_updates, aur_updates, crypt_latest, darkline_latest = collect_updates(
+        fast,
+        want_crypt="crypt-bin" in installed,
+        want_darkline="darkline-bin" in installed,
     )
     # paru -Qua also lists repo pkgs queued for the -Syu it implies; keep
     # repo detection authoritative there, AUR only for non-repo pkgs.
@@ -575,6 +643,17 @@ def build_status(fast):
                 if cand in aur_updates:
                     latest, upd_source = aur_updates[cand], "aur"
                     break
+        # The AUR darkline-bin package can lag upstream stable releases; use
+        # Anomaly's feed when it carries a newer version and rebuild the
+        # local package from the release tarball on update.
+        if (
+            spec["id"] == "darkline"
+            and pkg == "darkline-bin"
+            and darkline_latest
+            and _version_newer(darkline_latest, version)
+            and (latest is None or _version_newer(darkline_latest, latest))
+        ):
+            latest, upd_source = darkline_latest, "local"
         # Crypt is a local .deb-built package; its latest stable version
         # comes from Anomaly's release feed, not pacman/paru. Compare
         # against the pkgver without pkgrel: the feed version has none
@@ -668,6 +747,107 @@ package() {
 """
 
 
+DARKLINE_PKGBUILD = r"""pkgname=darkline-bin
+pkgver=__VERSION__
+pkgrel=1
+pkgdesc='Native PDF reader, editor, and CLI built in Rust'
+arch=('__ARCH__')
+url='https://github.com/anomalyco/darkline'
+license=('MIT OR Apache-2.0')
+depends=('glibc' 'libgcc' 'hicolor-icon-theme')
+optdepends=('vulkan-icd-loader: GPU-accelerated PDF rendering'
+            'vulkan-driver: Vulkan GPU driver for GPU-accelerated rendering'
+            'wayland: Wayland display support'
+            'libxkbcommon: keyboard input on Wayland and X11'
+            'libxkbcommon-x11: keyboard input on X11'
+            'fontconfig: system font discovery'
+            'libx11: X11 display support'
+            'libxcursor: X11 cursor themes'
+            'xdg-desktop-portal: native file dialogs and printing')
+provides=("darkline=${pkgver}")
+conflicts=('darkline')
+options=('!strip' '!debug')
+source=('__ASSET__')
+sha256sums=('__SHA256SUM__')
+
+package() {
+    install -Dm755 "${srcdir}/darkline" "${pkgdir}/usr/bin/darkline"
+    install -Dm755 "${srcdir}/darkline-desktop" "${pkgdir}/usr/bin/darkline-desktop"
+    install -dm755 "${pkgdir}/usr/share/icons"
+    cp -r "${srcdir}/icons/hicolor" "${pkgdir}/usr/share/icons/"
+    sed -e 's|@GENERIC@|PDF Reader|' -e 's|@COMMENT@|A fast PDF reader|' \
+        "${srcdir}/anomaly.darkline.desktop" |
+        install -Dm644 /dev/stdin "${pkgdir}/usr/share/applications/anomaly.darkline.desktop"
+}
+"""
+
+
+def update_darkline():
+    """Update Darkline (stable) from Anomaly's release feed.
+
+    The AUR darkline-bin package can lag upstream, so download the official
+    tarball, verify size/SHA-256 against the feed, rebuild it as a local
+    darkline-bin package and install it over the current one with pacman.
+    """
+    version, target = _darkline_feed(timeout=15)
+    if not version or not target:
+        print("error: could not read the Darkline release feed (anoma.ly)", flush=True)
+        return 1
+    sha256 = target.get("sha256", "")
+    size = target.get("size", 0)
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256) or not isinstance(size, int) or size <= 0:
+        print("error: malformed Darkline feed target", flush=True)
+        return 1
+    feed_key, pkg_arch = _darkline_arch()
+    if not feed_key or not pkg_arch:
+        print(f"error: unsupported architecture for Darkline: {platform.machine()}", flush=True)
+        return 1
+    installed_ver = installed_map().get("darkline-bin", "")
+    if not _version_newer(version, installed_ver):
+        print(f"Darkline {version} is already the latest stable.", flush=True)
+        return 0
+    print(f"Updating Darkline ({installed_ver or '?'} -> {version})…", flush=True)
+    tmp = Path(tempfile.mkdtemp(prefix="darkline-update-"))
+    try:
+        asset = f"darkline-{version}-{feed_key}.tar.gz"
+        tarball = tmp / asset
+        url = "https://anoma.ly" + target["url"]
+        rc = run_stream(["curl", "-fSL", "--retry", "3", "-o", str(tarball), url])
+        if rc != 0:
+            return rc
+        if tarball.stat().st_size != size:
+            print(
+                f"error: Darkline archive size mismatch ({tarball.stat().st_size} != {size})",
+                flush=True,
+            )
+            return 1
+        h = hashlib.sha256()
+        with tarball.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        digest = h.hexdigest()
+        if digest != sha256:
+            print(f"error: Darkline archive SHA-256 mismatch ({digest} != {sha256})", flush=True)
+            return 1
+        pkgbuild = tmp / "PKGBUILD"
+        pkgbuild.write_text(
+            DARKLINE_PKGBUILD.replace("__VERSION__", version)
+            .replace("__ARCH__", pkg_arch)
+            .replace("__ASSET__", asset)
+            .replace("__SHA256SUM__", sha256)
+        )
+        rc = run_stream(["makepkg", "-f", "--noconfirm"], cwd=str(tmp))
+        if rc != 0:
+            return rc
+        built = sorted(tmp.glob(f"darkline-bin-{version}-1-*.pkg.tar.zst"))
+        if not built:
+            print("error: makepkg did not produce the darkline-bin package", flush=True)
+            return 1
+        return run_stream(["sudo", "-n", "pacman", "-U", "--noconfirm", str(built[0])])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def update_crypt():
     """Update Crypt (stable) from Anomaly's signed release feed.
 
@@ -753,6 +933,12 @@ def cmd_update(target):
         return 0
     if spec["id"] == "crypt":
         return update_crypt()
+    if spec["id"] == "darkline":
+        installed = installed_map()
+        if "darkline-bin" in installed:
+            feed_version, _target = _darkline_feed(timeout=15)
+            if feed_version and _version_newer(feed_version, installed["darkline-bin"]):
+                return update_darkline()
     pkg = resolve_pkg(spec)
     print(f"Updating {spec['name']} ({pkg})…", flush=True)
     if is_repo_pkg(pkg):

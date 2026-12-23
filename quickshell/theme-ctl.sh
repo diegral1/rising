@@ -544,15 +544,26 @@ EOF
 
   mv "$dir/.custom.json.tmp.$$" "$dir/custom.json"
 
-  # Sync Ardia Profile "Diego" 2-color gradient stops: live via control socket
+  # Sync Ardia Profile 2-color gradient stops: live via control socket
   # when running, or directly in linux-session.json when Ardia is closed.
-  local sock="$HOME/.config/ardia/ArdiaControl.sock"
-  local sess="$HOME/.config/ardia/Default/Ardia/linux-session.json"
+  # Ardia 0.2.52+ moved the control socket from ~/.config/ardia/ArdiaControl.sock
+  # to ~/.local/share/ardia-gpui/.acs*/s, and ~/.local/bin/ardia may point to
+  # .browser-launcher rather than the CLI binary.
+  local sock="$HOME/.local/share/ardia-gpui/ArdiaControl.sock"
+  [ -S "$sock" ] || sock="$HOME/.config/ardia/ArdiaControl.sock"
+  local sess="$HOME/.local/share/ardia-gpui/session.json"
+  [ -f "$sess" ] || sess="$HOME/.config/ardia/Default/Ardia/linux-session.json"
+  local ardia_cli="$HOME/.local/share/ardia/cli/current/bin/ardia"
+  [ -x "$ardia_cli" ] || ardia_cli="ardia"
+  local ardia_live=0
   if [ -S "$sock" ]; then
+    ardia_live=1
+  fi
+  if [ "$ardia_live" -eq 1 ]; then
     (
-      python3 - "$bg" "$acc" "$acc2" <<'PYEOF' 2>/dev/null || true
+      python3 - "$ardia_cli" "$bg" "$acc" "$acc2" <<'PYEOF' 2>/dev/null || true
 import colorsys, json, subprocess, sys
-bg_h, acc_h, acc2_h = sys.argv[1:4]
+ardia_cli, bg_h, acc_h, acc2_h = sys.argv[1:5]
 def h2f(h):
     h = h.lstrip('#')
     return (int(h[0:2],16)/255.0, int(h[2:4],16)/255.0, int(h[4:6],16)/255.0)
@@ -582,7 +593,7 @@ def build_theme(acc_h):
     }
 
 theme_obj = build_theme(acc_h)
-r = subprocess.run(["ardia", "call", "profiles.list", "--json"], capture_output=True, text=True, timeout=5)
+r = subprocess.run([ardia_cli, "call", "profiles.list", "--json", "--timeout", "4"], capture_output=True, text=True, timeout=6)
 pids = ["default"]
 if r.returncode == 0:
     try:
@@ -590,8 +601,8 @@ if r.returncode == 0:
     except Exception:
         pass
 for pid in pids:
-    subprocess.run(["ardia", "call", "profiles.setLook", "--params", json.dumps({"profile": pid, "theme": theme_obj})], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-subprocess.run(["ardia", "theme", "use", "custom"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    subprocess.run([ardia_cli, "call", "profiles.setLook", "--params", json.dumps({"profile": pid, "theme": theme_obj}), "--timeout", "4"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=6)
+subprocess.run([ardia_cli, "theme", "use", "custom"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
 PYEOF
     ) &
   elif [ -f "$sess" ]; then
@@ -648,7 +659,10 @@ PYEOF
 }
 
 write_t3code_theme() {
-  local bg="$1" surf="$2" surfH="$3" bord="$4" acc="$5" acc2="$6" txt="$7" mut="$8" danger="$9" success="${10}"
+  local bg="$1" surf="$2" surfH="$3" bord="$4" acc="$5" acc2="$6" txt="$7" mut="$8" danger="$9" success="${10}" wallpaper="${11:-}"
+  if [ -z "$wallpaper" ] && [ -f "$THEME_FILE" ]; then
+    wallpaper="$(jq -r '.wallpaper // ""' "$THEME_FILE" 2>/dev/null || true)"
+  fi
   cat > "$QS_DIR/t3code-theme.json" <<EOF
 {
   "name": "Quickshell Dark",
@@ -713,32 +727,222 @@ write_t3code_theme() {
 EOF
   # Publish a server environment theme for T3 Code (hot-linked): T3 clients
   # that select "quickshell" track updates of this file automatically.
+  # Uses the real active wallpaper (gently softened + darkened) with frosted glass
+  # matching the right details panel on both the sidebar and composer.
   # Written atomically (temp + rename) so clients never read a partial file.
-  local t3dir="$HOME/.t3/userdata/themes"
-  mkdir -p "$t3dir"
-  local tmp="$t3dir/.quickshell.json.tmp.$$"
-  cat > "$tmp" <<EOF
-{
-  "name": "Quickshell Dark",
-  "appearance": "dark",
-  "canvas": "$bg",
-  "accent": "$acc",
-  "colors": {
-    "surface": "$surf",
-    "surfaceRaised": "$surfH",
-    "text": "$txt",
-    "textMuted": "$mut",
-    "border": "$bord",
-    "input": "$surf",
-    "focus": "$acc",
-    "secondary": "$acc2",
-    "accentForeground": "$bg",
-    "error": "$danger",
-    "warning": "$acc2"
-  }
+  # Sync both Profile 1 (~/.t3) and Profile 2 (~/.t3-cuenta2).
+  python3 - "$wallpaper" "$bg" "$surf" "$surfH" "$bord" "$acc" "$acc2" "$txt" "$mut" "$danger" "$success" "$HOME/.t3" "$HOME/.t3-cuenta2" <<'PYEOF'
+import json, os, sys
+
+wallpaper, bg, surf, surfH, bord, acc, acc2, txt, mut, danger, success, *t3bases = sys.argv[1:]
+
+def hex_to_rgb(h):
+    h = h.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+def rgb_to_hex(rgb):
+    return "#{:02x}{:02x}{:02x}".format(*(max(0, min(255, int(round(c)))) for c in rgb))
+
+def mix(a, b, t):
+    ra, ga, ba = hex_to_rgb(a)
+    rb, gb, bb = hex_to_rgb(b)
+    return rgb_to_hex((ra * (1 - t) + rb * t, ga * (1 - t) + gb * t, ba * (1 - t) + bb * t))
+
+def rgba(h, a):
+    r, g, b = hex_to_rgb(h)
+    return f"rgba({r},{g},{b},{a})"
+
+sidebar_bg = mix(bg, surf, 0.80)
+surface_overlay = mix(surfH, bord, 0.35)
+input_bg = mix(surfH, bord, 0.55)
+accent_surface = mix(bg, acc, 0.18)
+accent_surface_fg = mix(acc, txt, 0.55)
+msg_action_hover = mix(acc, txt, 0.25)
+code_bg = mix(bg, surf, 0.35)
+
+# Darkened tint for gradient overlays, bubble, composer, and codeblock
+ov_hex = mix(bg, "#000000", 0.45)
+bubble_hex = mix(surf, surfH, 0.45)
+composer_hex = mix(bg, surf, 0.35)
+code_rgba_hex = mix(bg, "#000000", 0.25)
+
+# Unified viewport-locked background using the real wallpaper (cover preserves
+# aspect ratio with no distortion and zero seams across sidebar, header, chat).
+bg_img = 'var(--theme-background-image) center / cover no-repeat fixed'
+bg_grad = f'linear-gradient({rgba(ov_hex, 0.42)}, {rgba(ov_hex, 0.56)}) 0 0 / 100vw 100vh no-repeat fixed'
+panel_bg = rgba(surf, 0.54)
+panel_border = rgba(bord, 0.52)
+panel_blur = 'blur(8px)'
+
+css = "\n".join([
+    f'[data-workspace-area="conversation"] {{ position: relative; isolation: isolate; overflow: hidden; background: {bg} !important; }}',
+    f'[data-workspace-area="conversation"]::before {{ content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: {bg_grad}, {bg_img}; }}',
+    '[data-slot="sidebar"] { background: transparent !important; }',
+    f'[data-slot="sidebar-inner"] {{ position: relative; isolation: isolate; overflow: hidden; background: transparent !important; border-right: 1px solid {panel_border} !important; }}',
+    f'[data-slot="sidebar-inner"]::before {{ content: ""; position: absolute; inset: 0; z-index: -2; pointer-events: none; background: {bg_grad}, {bg_img}; }}',
+    f'[data-slot="sidebar-inner"]::after {{ content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; background: {panel_bg}; backdrop-filter: {panel_blur}; -webkit-backdrop-filter: {panel_blur}; }}',
+    f'[data-chat-header] {{ background: {bg_grad}, {bg_img} !important; border-bottom-color: {panel_border} !important; box-shadow: none !important; }}',
+    '.messages-timeline-scroll, [data-timeline-row-kind] { background: transparent !important; }',
+    '.chat-markdown { text-shadow: 0 1px 2px rgba(0,0,0,0.55); }',
+    f'[data-user-message-bubble] {{ background: {rgba(bubble_hex, 0.58)} !important; backdrop-filter: {panel_blur}; -webkit-backdrop-filter: {panel_blur}; border-color: {panel_border} !important; }}',
+    f'[data-slot="composer-host"] {{ background: {panel_bg} !important; backdrop-filter: {panel_blur} !important; -webkit-backdrop-filter: {panel_blur} !important; border-color: {panel_border} !important; box-shadow: none !important; }}',
+    f'[data-thread-details-card] {{ background: {panel_bg} !important; backdrop-filter: {panel_blur} !important; -webkit-backdrop-filter: {panel_blur} !important; border-color: {panel_border} !important; box-shadow: none !important; }}',
+    f'.chat-markdown-codeblock {{ background: {rgba(code_rgba_hex, 0.78)} !important; }}',
+])
+
+theme_obj = {
+    "version": 1,
+    "name": "Quickshell Dark",
+    "appearance": "dark",
+    "canvas": bg,
+    "accent": acc,
+    "colors": {
+        "sidebar": sidebar_bg,
+        "chrome": sidebar_bg,
+        "toolbar": sidebar_bg,
+        "sidebarBorder": "#ffffff14",
+        "sidebarRowHover": f"{acc}14",
+        "sidebarRowActive": f"{acc}24",
+        "sidebarRowSelected": f"{acc}2e",
+        "sidebarControlSurface": "#ffffff12",
+        "surface": surf,
+        "surfaceRaised": surfH,
+        "surfaceOverlay": surface_overlay,
+        "border": bord,
+        "input": input_bg,
+        "text": txt,
+        "textMuted": mut,
+        "accentForeground": bg,
+        "focus": acc,
+        "secondary": acc2,
+        "accentSurface": accent_surface,
+        "accentSurfaceForeground": accent_surface_fg,
+        "messageAction": acc,
+        "messageActionForeground": bg,
+        "messageActionHover": msg_action_hover,
+        "codeBackground": code_bg,
+        "terminalBackground": bg,
+        "terminalCursor": acc,
+        "error": danger,
+        "warning": acc2,
+    },
+    "css": css,
 }
-EOF
-  mv "$tmp" "$t3dir/quickshell.json"
+
+# Apply a light blur to the active wallpaper so it stays clearly recognizable
+# while softening harsh details behind the chat and panels.
+img_bytes = None
+if wallpaper and os.path.isfile(wallpaper):
+    try:
+        import io
+        from PIL import Image, ImageFilter
+
+        im = Image.open(wallpaper).convert("RGB")
+        im.thumbnail((2560, 2560), Image.Resampling.LANCZOS)
+        im = im.filter(ImageFilter.GaussianBlur(radius=3))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=90, optimize=True)
+        img_bytes = buf.getvalue()
+    except Exception:
+        try:
+            with open(wallpaper, "rb") as f:
+                img_bytes = f.read()
+        except Exception:
+            img_bytes = None
+
+pid = os.getpid()
+payload = json.dumps(theme_obj, indent=2) + "\n"
+for t3base in t3bases:
+    if not os.path.isdir(t3base):
+        continue
+    t3dir = os.path.join(t3base, "userdata", "themes")
+    os.makedirs(t3dir, exist_ok=True)
+    if img_bytes is not None:
+        tmp_img = os.path.join(t3dir, f".quickshell.jpg.tmp.{pid}")
+        with open(tmp_img, "wb") as f:
+            f.write(img_bytes)
+        os.replace(tmp_img, os.path.join(t3dir, "quickshell.jpg"))
+    tmp_json = os.path.join(t3dir, f".quickshell.json.tmp.{pid}")
+    with open(tmp_json, "w", encoding="utf-8") as f:
+        f.write(payload)
+    os.replace(tmp_json, os.path.join(t3dir, "quickshell.json"))
+PYEOF
+}
+
+write_vscode_theme() {
+  local bg="$1" surf="$2" surfH="$3" bord="$4" acc="$5" acc2="$6" txt="$7" mut="$8" danger="$9" success="${10}"
+  local cfg="$HOME/.config/Code/User/settings.json"
+  [ -d "$HOME/.config/Code/User" ] || return 0
+  python3 - "$cfg" "$bg" "$surf" "$surfH" "$bord" "$acc" "$acc2" "$txt" "$mut" "$danger" "$success" <<'PYEOF' 2>/dev/null || true
+import json, os, sys
+cfg, bg, surf, surfH, bord, acc, acc2, txt, mut, danger, success = sys.argv[1:12]
+data = {}
+if os.path.exists(cfg):
+    try:
+        with open(cfg, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            data = {}
+    except Exception:
+        data = {}
+data["workbench.colorCustomizations"] = {
+    "foreground": txt,
+    "descriptionForeground": mut,
+    "focusBorder": acc,
+    "editor.background": bg,
+    "editor.foreground": txt,
+    "editorLineNumber.foreground": mut,
+    "editor.selectionBackground": f"{acc}38",
+    "editor.lineHighlightBackground": f"{surf}99",
+    "sideBar.background": bg,
+    "sideBar.foreground": txt,
+    "sideBar.border": bord,
+    "sideBarSectionHeader.background": surf,
+    "sideBarSectionHeader.foreground": acc,
+    "activityBar.background": bg,
+    "activityBar.foreground": acc,
+    "activityBar.inactiveForeground": mut,
+    "activityBar.border": bord,
+    "titleBar.activeBackground": bg,
+    "titleBar.activeForeground": txt,
+    "titleBar.inactiveBackground": bg,
+    "titleBar.border": bord,
+    "panel.background": bg,
+    "panel.border": bord,
+    "statusBar.background": surf,
+    "statusBar.foreground": txt,
+    "statusBar.border": bord,
+    "tab.activeBackground": surf,
+    "tab.activeForeground": txt,
+    "tab.inactiveBackground": bg,
+    "tab.inactiveForeground": mut,
+    "tab.border": bord,
+    "input.background": surf,
+    "input.foreground": txt,
+    "input.border": bord,
+    "button.background": acc,
+    "button.foreground": bg,
+    "button.hoverBackground": acc2,
+    "badge.background": acc,
+    "badge.foreground": bg,
+    "list.activeSelectionBackground": surfH,
+    "list.activeSelectionForeground": txt,
+    "list.hoverBackground": surf,
+    "list.inactiveSelectionBackground": surf,
+    "textLink.foreground": acc,
+    "textLink.activeForeground": acc2,
+    "terminal.background": bg,
+    "terminal.foreground": txt,
+    "terminal.ansiGreen": success,
+    "terminal.ansiRed": danger,
+    "terminal.ansiMagenta": acc,
+    "terminal.ansiCyan": acc2,
+}
+tmp = cfg + ".tmp"
+with open(tmp, 'w', encoding='utf-8') as f:
+    json.dump(data, f, indent=2)
+os.replace(tmp, cfg)
+PYEOF
 }
 
 write_yapfast_theme() {
@@ -902,6 +1106,63 @@ on_error_container = "$danger"
 EOF
 }
 
+write_crypt_theme() {
+  local bg="$1" surf="$2" surfH="$3" bord="$4" acc="$5" acc2="$6" txt="$7" mut="$8"
+  local dir="$HOME/.local/share/ly.anoma.inbox/themes"
+  local out="$dir/quickshell.json"
+  mkdir -p "$dir"
+
+  # Ensure readable contrast on primary buttons for both pastel and dark accents
+  local hex="${acc#\#}" on_pri="$bg"
+  if [[ ${#hex} -eq 6 ]]; then
+    local r=$((16#${hex:0:2})) g=$((16#${hex:2:2})) b=$((16#${hex:4:2}))
+    (( r*299 + g*587 + b*114 < 128000 )) && on_pri="$txt"
+  fi
+
+  local tokens
+  tokens=$(cat <<EOF
+    "page": "$surf",
+    "sidebar": "$bg",
+    "raised": "$surfH",
+    "text": "$txt",
+    "body": "$txt",
+    "muted": "$mut",
+    "faint": "${mut}a6",
+    "rule": "${bord}b3",
+    "edge": "$bord",
+    "accent": "$acc",
+    "hover": "$surfH",
+    "list_cursor": "${acc}24",
+    "cursor": "$acc",
+    "selection": "${acc}40",
+    "pressed": "${acc}33",
+    "avatar": "$surfH",
+    "avatar_text": "$acc2",
+    "turn_tint": "${surfH}80",
+    "track": "$bord",
+    "chosen": "${acc}2b",
+    "chosen_edge": "${acc}88",
+    "primary": "$acc",
+    "on_primary": "$on_pri",
+    "primary_edge": "$acc2"
+EOF
+)
+
+  cat > "${out}.tmp" <<EOF
+{
+  "name": "Quickshell",
+  "extends": "opencode",
+  "dark": {
+$tokens
+  },
+  "light": {
+$tokens
+  }
+}
+EOF
+  mv -f "${out}.tmp" "$out"
+}
+
 write_theme() {
   local name="$1" bg="$2" bgAlpha="$3" surface="$4" surfaceHover="$5"
   local border="$6" accent="$7" accent2="$8" text="$9" textMuted="${10}"
@@ -952,8 +1213,10 @@ write_theme() {
   write_swayimg_theme "$bg" "$surface" "$surfaceHover" "$accent" "$text"
   write_ardia_theme "$bg" "$surface" "$surfaceHover" "$border" "$accent" "$accent2" "$text" "$textMuted"
   write_draw_glass_css "$bg" "$surface"
-  write_t3code_theme "$bg" "$surface" "$surfaceHover" "$border" "$accent" "$accent2" "$text" "$textMuted" "$danger" "$success"
+  write_t3code_theme "$bg" "$surface" "$surfaceHover" "$border" "$accent" "$accent2" "$text" "$textMuted" "$danger" "$success" "$wall"
+  write_vscode_theme "$bg" "$surface" "$surfaceHover" "$border" "$accent" "$accent2" "$text" "$textMuted" "$danger" "$success"
   write_yapfast_theme "$bg" "$surface" "$surfaceHover" "$border" "$accent" "$accent2" "$text" "$textMuted" "$danger" "$success"
+  write_crypt_theme "$bg" "$surface" "$surfaceHover" "$border" "$accent" "$accent2" "$text" "$textMuted"
   write_gnome_accent "$accent"
 
   if [ "$syncRgb" = "true" ]; then
@@ -997,6 +1260,23 @@ cmd="${1:-preset}"
 shift || true
 
 case "$cmd" in
+  reapply)
+    write_theme \
+      "$(jq -r .name "$THEME_FILE")" \
+      "$(jq -r .bg "$THEME_FILE")" \
+      "$(jq -r .bgAlpha "$THEME_FILE")" \
+      "$(jq -r .surface "$THEME_FILE")" \
+      "$(jq -r .surfaceHover "$THEME_FILE")" \
+      "$(jq -r .border "$THEME_FILE")" \
+      "$(jq -r .accent "$THEME_FILE")" \
+      "$(jq -r .accent2 "$THEME_FILE")" \
+      "$(jq -r .text "$THEME_FILE")" \
+      "$(jq -r .textMuted "$THEME_FILE")" \
+      "$(jq -r .danger "$THEME_FILE")" \
+      "$(jq -r .success "$THEME_FILE")" \
+      "$(jq -r .wallpaper "$THEME_FILE")" \
+      "$(jq -r .syncRgb "$THEME_FILE")"
+    ;;
   t3-export)
     write_t3code_theme \
       "$(jq -r .bg "$THEME_FILE")" \
@@ -1008,7 +1288,8 @@ case "$cmd" in
       "$(jq -r .text "$THEME_FILE")" \
       "$(jq -r .textMuted "$THEME_FILE")" \
       "$(jq -r .danger "$THEME_FILE")" \
-      "$(jq -r .success "$THEME_FILE")"
+      "$(jq -r .success "$THEME_FILE")" \
+      "$(jq -r .wallpaper "$THEME_FILE")"
     ;;
   wake-blackout)
     wake_blackout "keep"
