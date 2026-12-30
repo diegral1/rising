@@ -1,4 +1,6 @@
-# PC — CachyOS + Niri + Custom Quickshell Setup
+# rising
+
+![rising](assets/showcase.png)
 
 Personal Linux workstation configuration running **CachyOS (`x86-64-v4`)** on an **MSI Pulse GL66** (Intel Core i7-11800H + NVIDIA GeForce RTX 3070 Mobile) with **UEFI Secure Boot enabled** (via Microsoft-signed `shim` + enrolled personal MOK and automated `pacman` kernel-signing hook).
 
