@@ -16,6 +16,7 @@ MediaPanel 1.0 MediaPanel.qml
 Launcher 1.0 Launcher.qml
 Clipboard 1.0 Clipboard.qml
 SessionMenu 1.0 SessionMenu.qml
+TrayMenu 1.0 TrayMenu.qml
 Notifications 1.0 Notifications.qml
 Osd 1.0 Osd.qml
 ColorPicker 1.0 ColorPicker.qml

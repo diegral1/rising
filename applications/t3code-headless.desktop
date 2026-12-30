@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=T3 Code Headless
+Comment=Run T3 Code server headless in the system tray for Ardia 2
+Exec=/home/diegral/.local/bin/t3code-headless
+Icon=t3code-nightly
+Terminal=false
+StartupNotify=false
+Categories=Development;
+Keywords=t3;t3code;headless;server;agent;ardia;

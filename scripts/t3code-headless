@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""On-demand headless T3 Code backend server with a lightweight system tray icon.
+
+Starts T3 Code's bundled Node server without the Electron GUI (~340 MB RAM saved),
+exposing http://127.0.0.1:3773 for Ardia 2's embedded T3 Code client, while keeping
+a clean system tray icon to monitor status, focus Ardia 2, restart, or quit.
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("AyatanaAppIndicator3", "0.1")
+from gi.repository import AyatanaAppIndicator3 as AppIndicator
+from gi.repository import GLib, Gtk
+
+try:
+    from gi.repository import GLibUnix
+except Exception:
+    GLibUnix = None
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = int(os.environ.get("T3_HEADLESS_PORT", "3773"))
+T3_HOME = os.path.expanduser(os.environ.get("T3CODE_HOME", "~/.t3"))
+T3_BIN = "/opt/t3code-nightly-bin/t3code"
+T3_ASAR = "/opt/t3code-nightly-bin/resources/app.asar"
+T3_COMPILE_CACHE = f"{T3_ASAR}/apps/desktop/dist-electron/compileCache.cjs"
+T3_SERVER_ENTRY = f"{T3_ASAR}/apps/server/dist/bin.mjs"
+T3_CLI_WRAPPER = os.path.expanduser("~/.t3/bin/t3")
+LOG_PATH = os.path.join(T3_HOME, "userdata", "logs", "headless-server.log")
+ARDIA2_BIN = os.path.expanduser("~/.local/bin/ardia2")
+
+
+def notify(title: str, body: str, urgency: str = "normal") -> None:
+    if not shutil.which("notify-send"):
+        return
+    try:
+        subprocess.Popen(
+            [
+                "notify-send",
+                "-a",
+                "T3 Code Headless",
+                "-i",
+                "t3code-nightly",
+                "-u",
+                urgency,
+                title,
+                body,
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def port_is_open(host: str, port: int, timeout: float = 0.25) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def focus_or_launch_ardia2() -> None:
+    try:
+        res = subprocess.run(
+            ["niri", "msg", "-j", "windows"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            windows = json.loads(res.stdout)
+            for win in windows:
+                app_id = (win.get("app_id") or "").lower()
+                title = (win.get("title") or "").lower()
+                if "ardia" in app_id or "ardia" in title:
+                    wid = win.get("id")
+                    if wid is not None:
+                        subprocess.Popen(
+                            ["niri", "msg", "action", "focus-window", "--id", str(wid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                        )
+                        return
+    except Exception:
+        pass
+
+    if os.path.exists(ARDIA2_BIN):
+        subprocess.Popen(
+            [ARDIA2_BIN],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+
+
+class T3CodeHeadlessTray:
+    def __init__(self, host: str, port: int) -> None:
+        self.host = host
+        self.port = port
+        self.proc: subprocess.Popen | None = None
+        self.log_fp = None
+        self.shutting_down = False
+        self.notified_ready = False
+
+        self.indicator = AppIndicator.Indicator.new(
+            "t3code-headless",
+            "t3code-nightly",
+            AppIndicator.IndicatorCategory.APPLICATION_STATUS,
+        )
+        self.indicator.set_title("T3 Code Headless")
+        self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+
+        self.menu = Gtk.Menu()
+
+        self.status_item = Gtk.MenuItem.new_with_label(f"Starting... (:{self.port})")
+        self.status_item.set_sensitive(False)
+        self.menu.append(self.status_item)
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        self.open_ardia_item = Gtk.MenuItem.new_with_label("Open Ardia 2")
+        self.open_ardia_item.connect("activate", self.on_open_ardia)
+        self.menu.append(self.open_ardia_item)
+
+        self.restart_item = Gtk.MenuItem.new_with_label("Restart Server")
+        self.restart_item.connect("activate", self.on_restart)
+        self.menu.append(self.restart_item)
+
+        self.log_item = Gtk.MenuItem.new_with_label("View Server Log")
+        self.log_item.connect("activate", self.on_view_log)
+        self.menu.append(self.log_item)
+
+        self.menu.append(Gtk.SeparatorMenuItem())
+
+        self.quit_item = Gtk.MenuItem.new_with_label("Quit T3 Code Headless")
+        self.quit_item.connect("activate", self.on_quit)
+        self.menu.append(self.quit_item)
+
+        self.menu.show_all()
+        self.indicator.set_menu(self.menu)
+
+        add_sig = GLibUnix.signal_add if GLibUnix is not None else GLib.unix_signal_add
+        add_sig(GLib.PRIORITY_DEFAULT, signal.SIGINT, self._on_signal)
+        add_sig(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self._on_signal)
+
+        self.start_server()
+        GLib.timeout_add(1500, self.poll_status)
+
+    def _build_server_cmd(self) -> tuple[list[str], dict[str, str]]:
+        env = os.environ.copy()
+        env["ELECTRON_RUN_AS_NODE"] = "1"
+        env["T3CODE_HOME"] = T3_HOME
+        if os.path.exists(T3_CLI_WRAPPER):
+            env["T3CODE_CLI_PATH"] = T3_CLI_WRAPPER
+
+        args = [
+            "serve",
+            "--mode",
+            "desktop",
+            "--port",
+            str(self.port),
+            "--no-browser",
+            "--base-dir",
+            T3_HOME,
+        ]
+        if os.path.exists(T3_BIN) and os.path.exists(T3_ASAR):
+            cmd = [T3_BIN, "--require", T3_COMPILE_CACHE, T3_SERVER_ENTRY, *args]
+            return cmd, env
+
+        if os.path.exists(T3_CLI_WRAPPER):
+            return [T3_CLI_WRAPPER, *args], env
+
+        raise FileNotFoundError("T3 Code binary not found at /opt/t3code-nightly-bin/t3code")
+
+    def start_server(self) -> None:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        self.close_log()
+        self.log_fp = open(LOG_PATH, "wb")
+        self.notified_ready = False
+
+        try:
+            cmd, env = self._build_server_cmd()
+            self.proc = subprocess.Popen(
+                cmd,
+                cwd=os.path.expanduser("~"),
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=self.log_fp,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            self.status_item.set_label(f"Starting... (:{self.port})")
+        except Exception as exc:
+            self.proc = None
+            self.status_item.set_label("Failed to start")
+            notify("T3 Code Headless", f"Error al iniciar: {exc}", urgency="critical")
+
+    def stop_server(self) -> None:
+        proc = self.proc
+        self.proc = None
+        if proc is not None and proc.poll() is None:
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                proc.terminate()
+
+            deadline = time.monotonic() + 4.0
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.1)
+
+            if proc.poll() is None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except Exception:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=1.0)
+                except Exception:
+                    pass
+        self.close_log()
+
+    def close_log(self) -> None:
+        if self.log_fp is not None:
+            try:
+                self.log_fp.close()
+            except Exception:
+                pass
+            self.log_fp = None
+
+    def poll_status(self) -> bool:
+        if self.shutting_down:
+            return False
+
+        if self.proc is None:
+            self.status_item.set_label("Stopped")
+            return True
+
+        rc = self.proc.poll()
+        if rc is not None:
+            self.status_item.set_label(f"Stopped (exit {rc})")
+            return True
+
+        if port_is_open(self.host, self.port):
+            self.status_item.set_label(f"Running · :{self.port} (PID {self.proc.pid})")
+            if not self.notified_ready:
+                self.notified_ready = True
+                notify("T3 Code Headless", f"Servidor listo en :{self.port} para Ardia 2")
+        else:
+            self.status_item.set_label(f"Starting... (:{self.port})")
+        return True
+
+    def on_open_ardia(self, _item) -> None:
+        threading.Thread(target=focus_or_launch_ardia2, daemon=True).start()
+
+    def on_restart(self, _item) -> None:
+        self.status_item.set_label("Restarting...")
+
+        def _do_restart() -> None:
+            self.stop_server()
+            GLib.idle_add(self.start_server)
+
+        threading.Thread(target=_do_restart, daemon=True).start()
+
+    def on_view_log(self, _item) -> None:
+        if shutil.which("ghostty"):
+            subprocess.Popen(
+                ["ghostty", "-e", "bash", "-lc", f"tail -n 120 -f '{LOG_PATH}'"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        elif shutil.which("xdg-open"):
+            subprocess.Popen(
+                ["xdg-open", LOG_PATH],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+
+    def _on_signal(self) -> bool:
+        self.shutdown()
+        return False
+
+    def on_quit(self, _item) -> None:
+        self.shutdown()
+
+    def shutdown(self) -> None:
+        if self.shutting_down:
+            return
+        self.shutting_down = True
+        self.status_item.set_label("Stopping...")
+        self.stop_server()
+        Gtk.main_quit()
+
+
+def acquire_singleton_lock(port: int):
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
+    lock_path = os.path.join(runtime_dir, f"t3code-headless-{port}.lock")
+    fp = open(lock_path, "w")
+    try:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        fp.close()
+        return None
+    fp.write(f"{os.getpid()}\n")
+    fp.flush()
+    return fp
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Run T3 Code headless with a system tray icon.")
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    args = parser.parse_args()
+
+    lock_fp = acquire_singleton_lock(args.port)
+    if lock_fp is None:
+        notify("T3 Code Headless", f"Ya está activo en segundo plano (:{args.port})")
+        focus_or_launch_ardia2()
+        return 0
+
+    if port_is_open(args.host, args.port):
+        notify(
+            "T3 Code Headless",
+            f"El puerto :{args.port} ya está en uso (cierra la app de escritorio T3 Code primero).",
+            urgency="critical",
+        )
+        lock_fp.close()
+        return 1
+
+    tray = T3CodeHeadlessTray(args.host, args.port)
+    try:
+        Gtk.main()
+    finally:
+        tray.stop_server()
+        try:
+            lock_fp.close()
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

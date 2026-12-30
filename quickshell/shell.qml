@@ -18,6 +18,7 @@ ShellRoot {
         if (except !== "launcher") launcher.open = false;
         if (except !== "clipboard") clipboard.open = false;
         if (except !== "session") sessionMenu.open = false;
+        if (except !== "tray") trayMenu.closeMenu();
     }
 
     Bar {
@@ -36,6 +37,7 @@ ShellRoot {
         onToggleMedia: { closeAll("media"); media.open = !media.open; }
         onToggleAi: { closeAll("ai"); ai.open = !ai.open; }
         onToggleSoftware: { closeAll("software"); software.open = !software.open; }
+        onOpenTrayMenu: (item, anchorX) => { closeAll("tray"); trayMenu.openFor(item, anchorX); }
     }
 
     CalendarPopup { id: calendar }
@@ -85,6 +87,7 @@ ShellRoot {
     Launcher { id: launcher }
     Clipboard { id: clipboard }
     SessionMenu { id: sessionMenu }
+    TrayMenu { id: trayMenu }
     Notifications { id: notifications }
     Osd { id: osd }
     ColorPicker { id: colorPicker }

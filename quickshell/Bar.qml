@@ -18,6 +18,7 @@ PanelWindow {
     signal toggleMedia()
     signal toggleAi()
     signal toggleSoftware()
+    signal openTrayMenu(var trayItem, real anchorX)
 
     // Active-panel indicators for Ardia-style glowing glass pills
     property bool calendarActive: false
@@ -387,13 +388,18 @@ PanelWindow {
                                     IconImage { anchors.centerIn: parent; implicitSize: 15; source: modelData.icon }
                                     MouseArea {
                                         id: trayM
-                                        anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.LeftButton | Qt.RightButton; cursorShape: Qt.PointingHandCursor
+                                        anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton; cursorShape: Qt.PointingHandCursor
                                         onClicked: mouse => {
-                                            if (mouse.button === Qt.RightButton && modelData.hasMenu) {
-                                                const pt = trayItem.mapToItem(null, 0, trayItem.height + 6);
-                                                modelData.display(barWin, Math.round(pt.x), Math.round(pt.y));
-                                            } else if (mouse.button === Qt.LeftButton) modelData.activate();
-                                            else modelData.secondaryActivate();
+                                            const pt = trayItem.mapToItem(null, trayItem.width / 2, trayItem.height + 6);
+                                            if (mouse.button === Qt.RightButton) {
+                                                if (modelData.hasMenu) barWin.openTrayMenu(modelData, pt.x);
+                                                else modelData.secondaryActivate();
+                                            } else if (mouse.button === Qt.MiddleButton) {
+                                                modelData.secondaryActivate();
+                                            } else if (mouse.button === Qt.LeftButton) {
+                                                if (modelData.onlyMenu && modelData.hasMenu) barWin.openTrayMenu(modelData, pt.x);
+                                                else modelData.activate();
+                                            }
                                         }
                                     }
                                 }
