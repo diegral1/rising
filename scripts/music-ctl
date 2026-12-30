@@ -1,0 +1,477 @@
+#!/usr/bin/env python3
+"""Spotify Web (Ardia 2) + allowlisted music player controller & state watcher.
+
+Strictly scopes media detection, playback controls, and CAVA audio source to:
+  1. Spotify Web tabs (`open.spotify.com` / `play.spotify.com`) inside Ardia 2
+     via ArdiaControl.sock (`tabs.list`, `media.list`, `media.control`), NEVER
+     touching YouTube, Twitch, X, or any other browser media tab.
+  2. Allowlisted native music players (spotifast, spotify, mpd, cider, amberol,
+     rhythmbox) via playerctl as fallback if no Spotify Web tab is active.
+
+Subcommands:
+  status         Print one JSON state snapshot.
+  watch          Stream JSON state snapshots on change (for Quickshell MusicState).
+  play-pause     Toggle play/pause on the active music target only.
+  next           Skip to next track on the active music target only.
+  previous       Go to previous track on the active music target only.
+  pipewire-node  Print PipeWire sink-input node.name if music is actively playing.
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.parse
+
+HOME = os.path.expanduser("~")
+ARDIA_SOCKETS = [
+    os.environ.get("ARDIA_CONTROL_SOCK", ""),
+    os.path.join(HOME, ".config", "ardia2", "ArdiaControl.sock"),
+    os.path.join(HOME, ".config", "ardia", "ArdiaControl.sock"),
+]
+SPOTIFY_HOSTS = {"open.spotify.com", "play.spotify.com"}
+MPRIS_DENY = ("chrom", "ardia", "firefox", "brave", "zen", "mpv", "vlc")
+MPRIS_ALLOW = ("spotifast", "zapfast", "spotify", "mpd", "music", "cider", "amberol", "rhythmbox")
+ART_CACHE_DIR = "/tmp/qs-music-art"
+
+
+def find_ardia_socket() -> str | None:
+    for p in ARDIA_SOCKETS:
+        if p and os.path.exists(p):
+            return p
+    return None
+
+
+def ardia_rpc_batch(sock_path: str, calls: list[tuple[str, dict | None]], timeout: float = 0.8) -> list[dict | None]:
+    results: list[dict | None] = [None] * len(calls)
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(sock_path)
+            buf = b""
+            for idx, (method, params) in enumerate(calls):
+                req: dict = {"id": idx + 1, "method": method}
+                if params is not None:
+                    req["params"] = params
+                s.sendall((json.dumps(req) + "\n").encode("utf-8"))
+                while b"\n" not in buf:
+                    chunk = s.recv(65536)
+                    if not chunk:
+                        return results
+                    buf += chunk
+                line, buf = buf.split(b"\n", 1)
+                results[idx] = json.loads(line.decode("utf-8", errors="replace"))
+    except Exception:
+        return results
+    return results
+
+
+def is_spotify_url(url: str) -> bool:
+    if not url:
+        return False
+    try:
+        host = (urllib.parse.urlparse(url).hostname or "").lower()
+    except Exception:
+        return False
+    return host in SPOTIFY_HOSTS
+
+
+def get_spotify_web_session() -> tuple[str | None, dict | None]:
+    sock_path = find_ardia_socket()
+    if not sock_path:
+        return None, None
+    res = ardia_rpc_batch(sock_path, [("tabs.list", None), ("media.list", None)])
+    tabs_resp, media_resp = res[0], res[1]
+    if not tabs_resp or not media_resp:
+        return sock_path, None
+
+    tabs = tabs_resp.get("result")
+    sessions = media_resp.get("result")
+    if not isinstance(tabs, list) or not isinstance(sessions, list):
+        return sock_path, None
+
+    spotify_tabs = {
+        t.get("id")
+        for t in tabs
+        if isinstance(t, dict) and t.get("id") and is_spotify_url(str(t.get("url") or ""))
+    }
+    if not spotify_tabs:
+        return sock_path, None
+
+    candidates = [
+        m for m in sessions
+        if isinstance(m, dict) and m.get("tab") in spotify_tabs
+    ]
+    if not candidates:
+        return sock_path, None
+
+    # Prefer actively playing Spotify Web tab; else most recently played with a title.
+    chosen = None
+    for m in candidates:
+        if str(m.get("state") or "").lower() == "playing":
+            chosen = m
+            break
+    if chosen is None:
+        for m in candidates:
+            if (m.get("title") or "").strip():
+                chosen = m
+                break
+    if chosen is None:
+        chosen = candidates[0]
+
+    state = str(chosen.get("state") or "none").lower()
+    raw_pos = float(chosen.get("position") or 0.0)
+    duration = float(chosen.get("duration") or 0.0)
+    rate = float(chosen.get("playbackRate") or (1.0 if state == "playing" else 0.0))
+    played_at = float(chosen.get("playedAt") or 0.0)
+    pos = raw_pos
+    if state == "playing" and played_at > 0 and rate > 0:
+        elapsed = max(0.0, (time.time() * 1000.0 - played_at) / 1000.0)
+        pos = raw_pos + elapsed * rate
+        if duration > 0:
+            pos = min(duration, pos)
+
+    return sock_path, {
+        "active": True,
+        "source": "spotify-web",
+        "identity": "Spotify Web",
+        "tab": str(chosen.get("tab") or ""),
+        "title": str(chosen.get("title") or ""),
+        "artist": str(chosen.get("artist") or ""),
+        "album": str(chosen.get("album") or ""),
+        "state": state,
+        "playing": state == "playing",
+        "position": pos,
+        "duration": duration,
+        "rate": rate,
+        "artUrl": "",
+        "mprisPlayer": "",
+    }
+
+
+def run_playerctl(args: list[str], timeout: float = 0.8) -> str:
+    try:
+        res = subprocess.run(
+            ["playerctl", *args],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return res.stdout.strip() if res.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def is_native_music_player(name: str) -> bool:
+    low = name.lower()
+    if any(d in low for d in MPRIS_DENY):
+        return False
+    return any(a in low for a in MPRIS_ALLOW)
+
+
+def get_native_mpris_session() -> dict | None:
+    raw = run_playerctl(["-l"])
+    if not raw:
+        return None
+    players = [ln.strip() for ln in raw.splitlines() if ln.strip() and is_native_music_player(ln.strip())]
+    if not players:
+        return None
+
+    chosen = None
+    first_with_title = None
+    for p in players:
+        st = run_playerctl(["-p", p, "status"]).lower()
+        fmt = "{{title}}\t{{artist}}\t{{album}}\t{{mpris:artUrl}}\t{{mpris:length}}"
+        meta = run_playerctl(["-p", p, "metadata", "--format", fmt])
+        parts = meta.split("\t") if meta else []
+        title = parts[0] if len(parts) > 0 else ""
+        artist = parts[1] if len(parts) > 1 else ""
+        album = parts[2] if len(parts) > 2 else ""
+        art_url = parts[3] if len(parts) > 3 else ""
+        length_us = parts[4] if len(parts) > 4 else "0"
+        try:
+            duration = float(length_us) / 1_000_000.0 if length_us else 0.0
+        except ValueError:
+            duration = 0.0
+        pos_s = run_playerctl(["-p", p, "position"])
+        try:
+            position = float(pos_s) if pos_s else 0.0
+        except ValueError:
+            position = 0.0
+
+        info = {
+            "active": True,
+            "source": "mpris",
+            "identity": p.split(".")[0].capitalize(),
+            "tab": "",
+            "title": title,
+            "artist": artist,
+            "album": album,
+            "state": "playing" if st == "playing" else ("paused" if st == "paused" else "none"),
+            "playing": st == "playing",
+            "position": position,
+            "duration": duration,
+            "rate": 1.0 if st == "playing" else 0.0,
+            "artUrl": art_url,
+            "mprisPlayer": p,
+        }
+        if st == "playing":
+            chosen = info
+            break
+        if first_with_title is None and title.strip():
+            first_with_title = info
+
+    return chosen or first_with_title
+
+
+def cache_art_file(src_url: str, key: str) -> str:
+    if not src_url:
+        return ""
+    if not src_url.startswith("file://"):
+        return src_url
+    src_path = urllib.parse.unquote(src_url[len("file://"):])
+    if not os.path.isfile(src_path):
+        return ""
+    try:
+        os.makedirs(ART_CACHE_DIR, exist_ok=True)
+        digest = hashlib.sha1(key.encode("utf-8", errors="ignore")).hexdigest()[:16]
+        dst = os.path.join(ART_CACHE_DIR, f"{digest}.img")
+        if not os.path.exists(dst) or os.path.getsize(dst) == 0:
+            tmp = dst + ".tmp"
+            shutil.copyfile(src_path, tmp)
+            os.replace(tmp, dst)
+        return "file://" + dst
+    except Exception:
+        return src_url
+
+
+def enrich_spotify_art(info: dict, art_cache: dict[str, str]) -> None:
+    title = (info.get("title") or "").strip()
+    artist = (info.get("artist") or "").strip()
+    if not title:
+        return
+    key = f"{artist}|{title}"
+
+    # Check Chromium MPRIS for a matching track's artUrl (never leak YouTube art!)
+    raw = run_playerctl(["-l"])
+    for p in (ln.strip() for ln in raw.splitlines() if ln.strip()):
+        if "chrom" not in p.lower() and "ardia" not in p.lower():
+            continue
+        meta = run_playerctl(["-p", p, "metadata", "--format", "{{title}}\t{{artist}}\t{{mpris:artUrl}}"])
+        if not meta:
+            continue
+        parts = meta.split("\t")
+        m_title = parts[0].strip() if len(parts) > 0 else ""
+        m_art = parts[2].strip() if len(parts) > 2 else ""
+        if m_title == title:
+            pos_s = run_playerctl(["-p", p, "position"])
+            if pos_s:
+                try:
+                    info["position"] = float(pos_s)
+                except ValueError:
+                    pass
+            if m_art:
+                cached = cache_art_file(m_art, key)
+                if cached:
+                    art_cache[key] = cached
+                    info["artUrl"] = cached
+            return
+
+    if key in art_cache:
+        cached = art_cache[key]
+        if not cached.startswith("file://") or os.path.exists(cached[len("file://"):]):
+            info["artUrl"] = cached
+            return
+
+    # Check persistent /tmp cache across restarts
+    digest = hashlib.sha1(key.encode("utf-8", errors="ignore")).hexdigest()[:16]
+    dst = os.path.join(ART_CACHE_DIR, f"{digest}.img")
+    if os.path.isfile(dst) and os.path.getsize(dst) > 0:
+        url = "file://" + dst
+        art_cache[key] = url
+        info["artUrl"] = url
+
+
+def resolve_state(art_cache: dict[str, str] | None = None) -> tuple[str | None, dict]:
+    if art_cache is None:
+        art_cache = {}
+    sock_path, sp = get_spotify_web_session()
+    native = None
+    if sp is None or not sp.get("playing"):
+        native = get_native_mpris_session()
+
+    chosen = None
+    if sp and sp.get("playing"):
+        chosen = sp
+    elif native and native.get("playing"):
+        chosen = native
+    elif sp and (sp.get("title") or "").strip():
+        chosen = sp
+    elif native:
+        chosen = native
+    elif sp:
+        chosen = sp
+
+    if chosen is None:
+        return sock_path, {
+            "active": False,
+            "source": "",
+            "identity": "",
+            "tab": "",
+            "title": "",
+            "artist": "",
+            "album": "",
+            "state": "none",
+            "playing": False,
+            "position": 0.0,
+            "duration": 0.0,
+            "rate": 0.0,
+            "artUrl": "",
+            "mprisPlayer": "",
+            "updatedAt": int(time.time() * 1000),
+        }
+
+    if chosen.get("source") == "spotify-web":
+        enrich_spotify_art(chosen, art_cache)
+    chosen["updatedAt"] = int(time.time() * 1000)
+    return sock_path, chosen
+
+
+def send_control(action: str) -> int:
+    sock_path, state = resolve_state()
+    if not state.get("active"):
+        return 1
+
+    if state.get("source") == "spotify-web":
+        if not sock_path or not state.get("tab"):
+            return 1
+        rpc_action = {
+            "play-pause": "toggle",
+            "toggle": "toggle",
+            "play": "play",
+            "pause": "pause",
+            "next": "next",
+            "previous": "previous",
+        }.get(action)
+        if not rpc_action:
+            return 2
+        res = ardia_rpc_batch(
+            sock_path,
+            [("media.control", {"tab": state["tab"], "action": rpc_action})],
+            timeout=1.0,
+        )[0]
+        return 0 if (res and res.get("result", {}).get("ok")) else 1
+
+    player = state.get("mprisPlayer")
+    if not player:
+        return 1
+    p_action = "play-pause" if action == "toggle" else action
+    proc = subprocess.run(
+        ["playerctl", "-p", player, p_action],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        timeout=1.5,
+        check=False,
+    )
+    return 0 if proc.returncode == 0 else 1
+
+
+def resolve_pipewire_node(state: dict) -> str:
+    if not state.get("active") or not state.get("playing"):
+        return ""
+    try:
+        out = subprocess.run(
+            ["pactl", "-f", "json", "list", "sink-inputs"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        ).stdout
+        inputs = json.loads(out or "[]")
+    except Exception:
+        return ""
+
+    if state.get("source") == "spotify-web":
+        hints = ("ardia", "chromium")
+    else:
+        hint = str(state.get("mprisPlayer") or "").lower().split(".")[0]
+        hints = (hint,) if hint else ()
+
+    # Prefer uncorked (actively playing) sink-input matching hint
+    fallback = ""
+    for inp in inputs:
+        props = inp.get("properties", {}) or {}
+        cands = [
+            str(props.get("node.name", "")).lower(),
+            str(props.get("application.name", "")).lower(),
+            str(props.get("media.name", "")).lower(),
+        ]
+        if any(h and any(h in c for c in cands) for h in hints):
+            node = str(props.get("node.name") or "")
+            if not inp.get("corked", False):
+                return node
+            if not fallback:
+                fallback = node
+    return fallback
+
+
+def cmd_watch() -> int:
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+    art_cache: dict[str, str] = {}
+    last_sig = None
+    last_pos_emit = 0.0
+    while True:
+        _, state = resolve_state(art_cache)
+        sig = (
+            state["active"],
+            state["source"],
+            state["tab"],
+            state["title"],
+            state["artist"],
+            state["album"],
+            state["state"],
+            round(state["duration"], 1),
+            state["artUrl"],
+        )
+        now = time.monotonic()
+        need_pos = state["playing"] and (now - last_pos_emit >= 2.0)
+        if sig != last_sig or need_pos:
+            sys.stdout.write(json.dumps(state, ensure_ascii=False) + "\n")
+            sys.stdout.flush()
+            last_sig = sig
+            last_pos_emit = now
+        time.sleep(0.5 if state["playing"] else 1.0)
+
+
+def main() -> int:
+    if len(sys.argv) < 2:
+        print("usage: music-ctl <status|watch|play-pause|toggle|play|pause|next|previous|pipewire-node>", file=sys.stderr)
+        return 2
+    cmd = sys.argv[1]
+    if cmd == "status":
+        _, state = resolve_state()
+        print(json.dumps(state, ensure_ascii=False))
+        return 0
+    if cmd == "watch":
+        return cmd_watch()
+    if cmd == "pipewire-node":
+        _, state = resolve_state()
+        node = resolve_pipewire_node(state)
+        if node:
+            print(node)
+        return 0
+    if cmd in ("play-pause", "toggle", "play", "pause", "next", "previous"):
+        return send_control(cmd)
+    print(f"unknown subcommand: {cmd}", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

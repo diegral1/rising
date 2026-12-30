@@ -113,27 +113,9 @@ PanelWindow {
         return Quickshell.iconPath(id.toLowerCase(), true);
     }
 
-    // Music-only MPRIS filter (Spotifast, ZapFast, Spotify, etc. — ignores browser videos!)
-    function isMusicPlayer(p) {
-        if (!p) return false;
-        const id = ((p.identity || "") + " " + (p.dbusName || "") + " " + (p.desktopEntry || "")).toLowerCase();
-        if (id.indexOf("chrom") !== -1 || id.indexOf("ardia") !== -1 || id.indexOf("firefox") !== -1 || id.indexOf("brave") !== -1 || id.indexOf("zen") !== -1 || id.indexOf("mpv") !== -1 || id.indexOf("vlc") !== -1) return false;
-        return (id.indexOf("spotifast") !== -1 || id.indexOf("zapfast") !== -1 || id.indexOf("spotify") !== -1 || id.indexOf("mpd") !== -1 || id.indexOf("music") !== -1 || id.indexOf("cider") !== -1 || id.indexOf("amberol") !== -1 || id.indexOf("rhythmbox") !== -1);
-    }
-
-    readonly property var activeMedia: {
-        const list = Mpris.players.values;
-        if (!list || list.length === 0) return null;
-        let firstMusic = null;
-        for (let i = 0; i < list.length; i++) {
-            if (!isMusicPlayer(list[i])) continue;
-            if (list[i].playbackState === MprisPlaybackState.Playing) return list[i];
-            if (!firstMusic && (list[i].trackTitle || "") !== "") firstMusic = list[i];
-        }
-        return firstMusic;
-    }
-
-    readonly property bool musicPlaying: activeMedia !== null && activeMedia.playbackState === MprisPlaybackState.Playing
+    // Music-only state via MusicState (Spotify Web in Ardia 2 + allowlisted music players; ignores browser videos!)
+    readonly property bool musicActive: MusicState.active
+    readonly property bool musicPlaying: MusicState.playing
 
     // Lightweight Cava visualizer — ONLY runs when music is actively playing,
     // and scoped to that music player's own audio stream.
@@ -500,7 +482,7 @@ PanelWindow {
 
                 // Music-Only Floating Media Viewer with Cava Visualizer BEHIND thumbnail & title
                 Item {
-                    visible: barWin.activeMedia !== null
+                    visible: barWin.musicActive
                     implicitHeight: 22
                     implicitWidth: Math.min(190, mediaRow.implicitWidth + 14)
                     scale: medM.pressed ? 0.94 : (medM.containsMouse ? 1.2 : 1.0)
@@ -554,11 +536,11 @@ PanelWindow {
                             border.color: Theme.pillBorder
                             Image {
                                 anchors.fill: parent
-                                source: barWin.activeMedia && barWin.activeMedia.trackArtUrl ? barWin.activeMedia.trackArtUrl : ""
+                                source: MusicState.artUrl
                                 fillMode: Image.PreserveAspectCrop
                             }
                             Text {
-                                visible: !barWin.activeMedia || !barWin.activeMedia.trackArtUrl
+                                visible: MusicState.artUrl === ""
                                 anchors.centerIn: parent; text: "󰎆"; font.family: Theme.fontFamily; font.pixelSize: 10; color: barWin.barInk
                             }
                         }
@@ -566,7 +548,7 @@ PanelWindow {
                         Text {
                             Layout.maximumWidth: 144
                             elide: Text.ElideRight
-                            text: barWin.activeMedia ? (barWin.activeMedia.trackTitle || "Music") : ""
+                            text: MusicState.title !== "" ? MusicState.title : "Music"
                             font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: barWin.barInk
                             style: Text.Raised; styleColor: Theme.textShadow
                         }

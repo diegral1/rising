@@ -11,28 +11,9 @@ DropPanel {
     panelHeight: showLyrics ? 300 : 220
     rightOffset: 10
 
-    function isMusicPlayer(p) {
-        if (!p) return false;
-        const id = ((p.identity || "") + " " + (p.dbusName || "") + " " + (p.desktopEntry || "")).toLowerCase();
-        // Exclude browsers so YouTube/videos never show up
-        if (id.indexOf("chrom") !== -1 || id.indexOf("ardia") !== -1 || id.indexOf("firefox") !== -1 || id.indexOf("brave") !== -1 || id.indexOf("zen") !== -1 || id.indexOf("mpv") !== -1 || id.indexOf("vlc") !== -1) return false;
-        return (id.indexOf("spotifast") !== -1 || id.indexOf("zapfast") !== -1 || id.indexOf("spotify") !== -1 || id.indexOf("mpd") !== -1 || id.indexOf("music") !== -1 || id.indexOf("cider") !== -1 || id.indexOf("amberol") !== -1 || id.indexOf("rhythmbox") !== -1);
-    }
-
-    readonly property var player: {
-        const list = Mpris.players.values;
-        if (!list || list.length === 0) return null;
-        let firstMusic = null;
-        for (let i = 0; i < list.length; i++) {
-            if (!isMusicPlayer(list[i])) continue;
-            if (list[i].playbackState === MprisPlaybackState.Playing) return list[i];
-            if (!firstMusic && (list[i].trackTitle || "") !== "") firstMusic = list[i];
-        }
-        return firstMusic;
-    }
-
+    readonly property bool hasMusic: MusicState.active
     property real curPos: 0
-    readonly property real totalLen: player && player.length > 0 ? player.length : 1
+    readonly property real totalLen: MusicState.duration > 0 ? MusicState.duration : 1
 
     // --- Synced lyrics (LRCLib), shown in-panel when toggled on ---
     property bool showLyrics: false
@@ -74,21 +55,21 @@ DropPanel {
     }
 
     function trackKey() {
-        if (!player) return "";
-        return (player.trackArtist || "") + "|" + (player.trackTitle || "") + "|" + (player.trackAlbum || "");
+        if (!hasMusic) return "";
+        return MusicState.artist + "|" + MusicState.title + "|" + MusicState.album;
     }
 
     function fetchLyrics() {
-        if (!player) return;
+        if (!hasMusic) return;
         const key = trackKey();
         if (key === lyricsKey && lyricsState !== "idle") return;
         lyricsKey = key;
         lyricsState = "loading";
         lyricsLines = [];
         currentLyricIndex = -1;
-        const url = "https://lrclib.net/api/get?artist_name=" + encodeURIComponent(player.trackArtist || "")
-            + "&track_name=" + encodeURIComponent(player.trackTitle || "")
-            + "&album_name=" + encodeURIComponent(player.trackAlbum || "");
+        const url = "https://lrclib.net/api/get?artist_name=" + encodeURIComponent(MusicState.artist)
+            + "&track_name=" + encodeURIComponent(MusicState.title)
+            + "&album_name=" + encodeURIComponent(MusicState.album);
         if (lyricProc.running) lyricProc.running = false;
         lyricProc.command = ["curl", "-s", "-m", "10", "-A", "qs-shell-lyrics/1.0", url];
         lyricProc.running = true;
@@ -137,12 +118,12 @@ DropPanel {
 
     Timer {
         interval: mediaWin.showLyrics ? 250 : 1000
-        running: mediaWin.open && mediaWin.player !== null
+        running: mediaWin.open && mediaWin.hasMusic
         repeat: true
         triggeredOnStart: true
         onTriggered: {
-            if (mediaWin.player) {
-                mediaWin.curPos = mediaWin.player.position || 0;
+            if (mediaWin.hasMusic) {
+                mediaWin.curPos = MusicState.livePosition();
                 if (mediaWin.showLyrics) {
                     if (mediaWin.trackKey() !== mediaWin.lyricsKey) mediaWin.fetchLyrics();
                     mediaWin.updateLyricIndex();
@@ -186,7 +167,7 @@ DropPanel {
                     id: artCanvas
                     anchors.fill: parent
                     antialiasing: true
-                    property string artSrc: mediaWin.player && mediaWin.player.trackArtUrl ? mediaWin.player.trackArtUrl : ""
+                    property string artSrc: MusicState.artUrl
                     onArtSrcChanged: if (artSrc !== "") loadImage(artSrc); else requestPaint();
                     onImageLoaded: requestPaint()
                     onPaint: {
@@ -212,7 +193,7 @@ DropPanel {
                 }
 
                 Text {
-                    visible: !mediaWin.player || !mediaWin.player.trackArtUrl
+                    visible: MusicState.artUrl === ""
                     anchors.centerIn: parent
                     text: "󰎆"
                     font.family: Theme.fontFamily
@@ -228,7 +209,7 @@ DropPanel {
                 Text {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    text: mediaWin.player ? (mediaWin.player.identity || "Media") : "No Media"
+                    text: mediaWin.hasMusic ? (MusicState.identity || "Media") : "No Media"
                     font.family: Theme.fontFamily
                     font.pixelSize: 9
                     font.bold: true
@@ -238,7 +219,7 @@ DropPanel {
                 Text {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    text: mediaWin.player ? (mediaWin.player.trackTitle || "Unknown Title") : "Nothing playing"
+                    text: mediaWin.hasMusic ? (MusicState.title || "Unknown Title") : "Nothing playing"
                     font.family: Theme.fontFamily
                     font.pixelSize: 13
                     font.bold: true
@@ -248,17 +229,17 @@ DropPanel {
                 Text {
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    text: mediaWin.player ? (mediaWin.player.trackArtist || "") : ""
+                    text: mediaWin.hasMusic ? MusicState.artist : ""
                     font.family: Theme.fontFamily
                     font.pixelSize: 11
                     color: Theme.textMuted
                 }
 
                 Text {
-                    visible: mediaWin.player && (mediaWin.player.trackAlbum || "") !== ""
+                    visible: mediaWin.hasMusic && MusicState.album !== ""
                     Layout.fillWidth: true
                     elide: Text.ElideRight
-                    text: mediaWin.player ? (mediaWin.player.trackAlbum || "") : ""
+                    text: mediaWin.hasMusic ? MusicState.album : ""
                     font.family: Theme.fontFamily
                     font.pixelSize: 10
                     color: Qt.rgba(Theme.textMuted.r, Theme.textMuted.g, Theme.textMuted.b, 0.75)
@@ -402,7 +383,7 @@ DropPanel {
                     }
                 }
 
-                Text { text: mediaWin.player && mediaWin.player.length > 0 ? mediaWin.fmtTime(mediaWin.player.length) : "--:--"; font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.textMuted }
+                Text { text: mediaWin.hasMusic && MusicState.duration > 0 ? mediaWin.fmtTime(MusicState.duration) : "--:--"; font.family: Theme.fontFamily; font.pixelSize: 9; color: Theme.textMuted }
             }
         }
 
@@ -418,7 +399,7 @@ DropPanel {
                 Text { anchors.centerIn: parent; text: "󰒮"; font.family: Theme.fontFamily; font.pixelSize: 16; color: Theme.text }
                 MouseArea {
                     id: prevBtnM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: if (mediaWin.player) mediaWin.player.previous()
+                    onClicked: if (mediaWin.hasMusic) MusicState.previous()
                 }
             }
 
@@ -427,12 +408,12 @@ DropPanel {
                 color: Theme.accent
                 Text {
                     anchors.centerIn: parent
-                    text: (mediaWin.player && mediaWin.player.playbackState === MprisPlaybackState.Playing) ? "󰏤" : "󰐊"
+                    text: (mediaWin.hasMusic && MusicState.playing) ? "󰏤" : "󰐊"
                     font.family: Theme.fontFamily; font.pixelSize: 20; color: Theme.bg
                 }
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                    onClicked: if (mediaWin.player) mediaWin.player.togglePlaying()
+                    onClicked: if (mediaWin.hasMusic) MusicState.togglePlaying()
                 }
             }
 
@@ -443,7 +424,7 @@ DropPanel {
                 Text { anchors.centerIn: parent; text: "󰒭"; font.family: Theme.fontFamily; font.pixelSize: 16; color: Theme.text }
                 MouseArea {
                     id: nextBtnM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: if (mediaWin.player) mediaWin.player.next()
+                    onClicked: if (mediaWin.hasMusic) MusicState.next()
                 }
             }
         }

@@ -8,10 +8,10 @@
 //! Gestures (zone decided strictly by touch START position; safety locks gate EXECUTION):
 //! - Right edge (X >= 87%): vertical slide -> volume +/- (wpctl) + Quickshell OSD
 //! - Left edge  (X <= 13%): vertical slide -> brightness +/- (brightnessctl) + Quickshell OSD
-//! - Top edge   (Y <= 16%): horizontal slide -> next/prev track (playerctl) + Quickshell OSD
-//!                          double-tap -> play/pause, scoped ONLY to the music player shown
-//!                          in the Media Viewer (Bar.qml `activeMedia` allowlist, same scope
-//!                          as cava-music.py) + Quickshell OSD; never generic players
+//! - Top edge   (Y <= 16%): horizontal slide -> next/prev track (music-ctl: Spotify Web / allowlisted music only) + Quickshell OSD
+//!                          double-tap -> play/pause, scoped ONLY to Spotify Web in Ardia 2 or
+//!                          allowlisted music players (same scope as MusicState.qml / cava-music.py)
+//!                          + Quickshell OSD; never generic browser videos (YouTube/etc.)
 //! - Center: normal cursor use; sliding from center to any edge NEVER triggers a gesture.
 //!
 //! Why v3 cannot permanently wedge:
@@ -1180,6 +1180,38 @@ fn resolve_music_player(timeout: Duration) -> Option<String> {
     pick_music_player(&infos).map(|s| s.to_string())
 }
 
+fn music_ctl_path() -> Option<String> {
+    let home = env::var("HOME").ok()?;
+    let p = PathBuf::from(home).join(".local/bin/music-ctl");
+    if p.is_file() {
+        p.to_str().map(|s| s.to_string())
+    } else {
+        None
+    }
+}
+
+fn run_music_action(action: &str, timeout: Duration) -> bool {
+    if let Some(ctl) = music_ctl_path() {
+        let ok = run_cmd_timeout(&ctl, &[action], timeout);
+        if ok {
+            log_line(&format!("action: media {action} -> music-ctl"));
+        } else {
+            log_line(&format!("action: media {action} skipped (no Spotify Web / music player)"));
+        }
+        return ok;
+    }
+    match resolve_music_player(timeout) {
+        Some(player) => {
+            log_line(&format!("action: media {action} -> {player}"));
+            run_cmd_timeout("playerctl", &["-p", &player, action], timeout)
+        }
+        None => {
+            log_line(&format!("action: media {action} skipped (no music player)"));
+            false
+        }
+    }
+}
+
 fn execute_action(act: Action) {
     let timeout = Duration::from_secs(2);
     log_line(&format!("action: {}", act.label()));
@@ -1205,31 +1237,18 @@ fn execute_action(act: Action) {
             }
         }
         Action::MediaNext => {
-            if run_cmd_timeout("playerctl", &["next"], timeout) {
+            if run_music_action("next", timeout) {
                 run_cmd_timeout("qs", &["ipc", "call", "shell", "mediaAction", "next"], timeout);
             }
         }
         Action::MediaPrev => {
-            if run_cmd_timeout("playerctl", &["previous"], timeout) {
+            if run_music_action("previous", timeout) {
                 run_cmd_timeout("qs", &["ipc", "call", "shell", "mediaAction", "prev"], timeout);
             }
         }
         Action::MediaPlayPause => {
-            // Scoped ONLY to the music player shown in the Media Viewer /
-            // cava. No eligible music player -> do nothing (never fall
-            // back to generic playerctl, which targets e.g. a browser).
-            match resolve_music_player(timeout) {
-                Some(player) => {
-                    log_line(&format!("action: media play-pause -> {player}"));
-                    if run_cmd_timeout("playerctl", &["-p", &player, "play-pause"], timeout) {
-                        run_cmd_timeout(
-                            "qs",
-                            &["ipc", "call", "shell", "mediaAction", "play"],
-                            timeout,
-                        );
-                    }
-                }
-                None => log_line("action: media play-pause skipped (no music player)"),
+            if run_music_action("play-pause", timeout) {
+                run_cmd_timeout("qs", &["ipc", "call", "shell", "mediaAction", "play"], timeout);
             }
         }
     }

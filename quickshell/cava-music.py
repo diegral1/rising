@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""Scoped CAVA for the Quickshell bar: visualizes ONLY the music player's
-audio stream (MPRIS allowlist like Bar.qml: spotifast/zapfast/spotify/...,
-browsers and mpv/vlc excluded), not the whole system monitor.
+"""Scoped CAVA for the Quickshell bar: visualizes ONLY the music stream
+resolved by music-ctl (Spotify Web in Ardia 2 + allowlisted music players;
+never YouTube/other browser videos, mpv, or vlc).
 
-Loop: find the Playing music player -> resolve its PipeWire sink-input node
--> run cava with source=<that node>. If the player/stream changes or stops,
-kill cava and re-resolve. Fallback source=auto only when resolution fails
-transiently. Stdout (bars) is inherited by cava; diagnostics go to stderr.
+Loop: ask music-ctl for active playing music + PipeWire sink-input node ->
+run cava with source=<that node>. If the stream changes or stops, kill cava
+and re-resolve.
 --dry-run: resolve once, print player/node, exit.
 """
 import json
@@ -18,62 +17,39 @@ import time
 
 HOME = os.path.expanduser("~")
 TEMPLATE = os.path.join(HOME, ".config/quickshell/cava-bar.conf")
+MUSIC_CTL = os.path.join(HOME, ".local/bin/music-ctl")
 GEN_CONF = "/tmp/qs-cava-music.conf"
-DENY = ("chrom", "ardia", "firefox", "brave", "zen", "mpv", "vlc")
-ALLOW = ("spotifast", "zapfast", "spotify", "mpd", "music", "cider", "amberol", "rhythmbox")
 
 
 def log(*a):
     print("[cava-music]", *a, file=sys.stderr, flush=True)
 
 
-def players():
+def resolve_target():
     try:
-        out = subprocess.run(["playerctl", "-l"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run(
+            [MUSIC_CTL, "status"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        ).stdout.strip()
+        if not out:
+            return None, None
+        st = json.loads(out)
+        if not st.get("active") or not st.get("playing"):
+            return None, None
+        player = st.get("source") or st.get("identity") or "music"
+        node = subprocess.run(
+            [MUSIC_CTL, "pipewire-node"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        ).stdout.strip() or None
+        return player, node
     except Exception:
-        return []
-    return [ln.strip() for ln in out.splitlines() if ln.strip()]
-
-
-def status(player):
-    try:
-        return subprocess.run(["playerctl", "-p", player, "status"],
-                              capture_output=True, text=True, timeout=5).stdout.strip()
-    except Exception:
-        return ""
-
-
-def pick_player():
-    """First Playing allowlisted player; else first allowlisted with a track."""
-    cands = []
-    for p in players():
-        low = p.lower()
-        if any(d in low for d in DENY):
-            continue
-        if any(a in low for a in ALLOW):
-            cands.append(p)
-    for p in cands:
-        if status(p) == "Playing":
-            return p
-    return None  # cava only runs while music is actually playing (like Bar.qml)
-
-
-def resolve_node(player):
-    hint = player.lower().split(".")[0]
-    try:
-        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"],
-                             capture_output=True, text=True, timeout=5).stdout
-        inputs = json.loads(out or "[]")
-    except Exception:
-        return None
-    for inp in inputs:
-        props = inp.get("properties", {}) or {}
-        cands = [str(props.get("node.name", "")).lower(),
-                 str(props.get("application.name", "")).lower(),
-                 str(props.get("media.name", "")).lower()]
-        if any(hint in c for c in cands):
-            return props.get("node.name")
-    return None
+        return None, None
 
 
 def write_conf(source):
@@ -113,8 +89,7 @@ def main():
     signal.signal(signal.SIGINT, on_term)
 
     while True:
-        player = pick_player()
-        node = resolve_node(player) if player else None
+        player, node = resolve_target()
         want = (player, node) if player else None
         if dry:
             print(json.dumps({"player": player, "node": node}))

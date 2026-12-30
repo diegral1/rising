@@ -287,9 +287,9 @@ binds {
     XF86MonBrightnessUp allow-when-locked=true { spawn-sh "brightnessctl -d intel_backlight set 5%+ && qs ipc call shell osdBrightness"; }
     XF86MonBrightnessDown allow-when-locked=true { spawn-sh "brightnessctl -d intel_backlight set 5%- && qs ipc call shell osdBrightness"; }
     XF86AudioMicMute allow-when-locked=true { spawn-sh "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"; }
-    XF86AudioPlay allow-when-locked=true { spawn-sh "playerctl play-pause && qs ipc call shell mediaAction play"; }
-    XF86AudioNext allow-when-locked=true { spawn-sh "playerctl next && qs ipc call shell mediaAction next"; }
-    XF86AudioPrev allow-when-locked=true { spawn-sh "playerctl previous && qs ipc call shell mediaAction prev"; }
+    XF86AudioPlay allow-when-locked=true { spawn-sh "/home/diegral/.local/bin/music-ctl play-pause && qs ipc call shell mediaAction play"; }
+    XF86AudioNext allow-when-locked=true { spawn-sh "/home/diegral/.local/bin/music-ctl next && qs ipc call shell mediaAction next"; }
+    XF86AudioPrev allow-when-locked=true { spawn-sh "/home/diegral/.local/bin/music-ctl previous && qs ipc call shell mediaAction prev"; }
     Super+Alt+L allow-when-locked=true { spawn-sh "qs -p $HOME/.config/quickshell-lock-rain ipc call lockrain lock || hyprlock"; }
     // Ctrl+Alt+Delete only opens the Noctalia session menu (shutdown, logout, suspend...); it does not act on anything.
     Ctrl+Alt+Delete { spawn-sh "qs ipc call shell session"; }
