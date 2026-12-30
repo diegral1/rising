@@ -1,0 +1,12 @@
+[Unit]
+Description=Auto-apply ~/Wallpapers/main.* when replaced
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/home/diegral/.local/bin/wallpaper-watch.sh
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

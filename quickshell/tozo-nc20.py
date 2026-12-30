@@ -165,23 +165,19 @@ class Tozo:
         self.bus = MessageBus(bus_type=BusType.SYSTEM)
         await self.bus.connect()
         dev_fallback = "/org/bluez/hci0/" + ("dev_" + MAC.replace(":", "_"))
-        # Bring the LE bearer up explicitly: after an audio (BREDR) reconnect
-        # LE is often down (LE.Connected=no) while BlueZ still lists cached
-        # GATT paths — discovery passes but WriteValue fails "Not connected".
-        # Device1.Connect is idempotent (already-connected just errors: ignore).
-        try:
-            await self._call(dev_fallback, "Connect", iface="org.bluez.Device1")
-        except Exception:
-            pass
-        # Services may still be resolving right after (re)connect: retry scan.
-        dev_path = None
-        for _attempt in range(6):
-            managed = (await self._call("/", "GetManagedObjects", iface="org.freedesktop.DBus.ObjectManager")).body[0]
+
+        async def _discover():
+            dp = None
             self.write_path = self.notify_path = None
+            le_up = None
+            managed = (await self._call("/", "GetManagedObjects", iface="org.freedesktop.DBus.ObjectManager")).body[0]
             for path, ifaces in managed.items():
                 if DEV_TOKEN in path.lower():
                     if "org.bluez.Device1" in ifaces:
-                        dev_path = path
+                        dp = path
+                        le = ifaces.get("org.bluez.Bearer.LE1")
+                        if le and "Connected" in le and hasattr(le["Connected"], "value"):
+                            le_up = bool(le["Connected"].value)
                     gatt = ifaces.get(IFACE, {})
                     uuid_variant = gatt.get("UUID")
                     uuid = uuid_variant.value.lower() if uuid_variant is not None and hasattr(uuid_variant, "value") else ""
@@ -189,9 +185,24 @@ class Tozo:
                         self.write_path = path
                     elif uuid == NOTIFY_UUID:
                         self.notify_path = path
-            if self.write_path and self.notify_path:
-                break
-            await asyncio.sleep(0.8)
+            return dp, le_up
+
+        # Only call Device1.Connect when the LE bearer is actually down or GATT
+        # paths are missing; unconditional Connect() triggers BlueZ policy
+        # reconnect_timeout loops on an already-connected headset.
+        dev_path, le_up = await _discover()
+        connect_called = False
+        if not (self.write_path and self.notify_path) or le_up is False:
+            connect_called = True
+            try:
+                await self._call(dev_path or dev_fallback, "Connect", iface="org.bluez.Device1")
+            except Exception:
+                pass
+            for _attempt in range(6):
+                dev_path, le_up = await _discover()
+                if self.write_path and self.notify_path:
+                    break
+                await asyncio.sleep(0.8)
         if not self.write_path or not self.notify_path:
             raise RuntimeError("NC20 GATT characteristics not found (device not connected?)")
         # Signal match + notify MUST live on this same connection.
@@ -206,6 +217,12 @@ class Tozo:
                 await self._call(self.notify_path, "StartNotify")
                 break
             except Exception:
+                if not connect_called:
+                    connect_called = True
+                    try:
+                        await self._call(p, "Connect", iface="org.bluez.Device1")
+                    except Exception:
+                        pass
                 if _attempt == 4:
                     raise
                 await asyncio.sleep(0.8)

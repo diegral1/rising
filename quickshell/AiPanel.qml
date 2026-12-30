@@ -132,8 +132,11 @@ DropPanel {
     }
 
     function fmtUpdated() {
-        if (!data.readAt) return data.source === "direct" ? "direct scan" : "";
-        const d = new Date(data.readAt);
+        // Limits page: show when the limits were actually checked
+        // (limitsCheckedAt), not readAt — the usage-summary cache time.
+        const raw = data.limitsCheckedAt || data.readAt;
+        if (!raw) return data.source === "direct" ? "direct scan" : "";
+        const d = new Date(raw);
         if (isNaN(d)) return "";
         return "updated " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
     }
@@ -613,7 +616,9 @@ DropPanel {
                             }
 
                             Rectangle {
-                                visible: aiWin.rangeMenuOpen
+                                visible: opacity > 0.01
+                                opacity: aiWin.rangeMenuOpen ? 1.0 : 0.0
+                                scale: aiWin.rangeMenuOpen ? 1.0 : 0.94
                                 z: 10
                                 anchors.right: parent.right
                                 anchors.top: parent.top
@@ -621,9 +626,11 @@ DropPanel {
                                 implicitWidth: 76
                                 implicitHeight: rangeMenuCol.implicitHeight + 12
                                 radius: 10
-                                color: Theme.surfaceHover
+                                color: Theme.popupMenuBg
                                 border.width: 1
                                 border.color: Theme.borderTranslucent
+                                Behavior on opacity { NumberAnimation { duration: Theme.durationEffectsFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
+                                Behavior on scale { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
 
                                 ColumnLayout {
                                     id: rangeMenuCol

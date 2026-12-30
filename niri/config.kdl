@@ -57,6 +57,7 @@ output "HDMI-A-1" {
 
     position x=1920 y=0
 }
+
 animations {
     window-open {
         duration-ms 300
@@ -81,6 +82,7 @@ environment {
     QT_QPA_PLATFORMTHEME "kde"
     XCURSOR_THEME "Bibata-Modern-Ice"
     XCURSOR_SIZE "24"
+    _JAVA_AWT_WM_NONREPARENTING "1"
 }
 
 cursor {
@@ -101,9 +103,19 @@ layout {
         off
     }
     border {
-        off
+        on
+        width 1
+        active-color "#ffffff36"
+        inactive-color "#ffffff16"
+        urgent-color "#d49494cc"
     }
     shadow {
+        on
+        softness 14
+        spread 1
+        offset x=0 y=0
+        color "#ffffff20"
+        inactive-color "#ffffff0a"
     }
 }
 
@@ -114,6 +126,8 @@ layout {
 spawn-at-startup "niri-size-memory"
 // Fn+F8 (MSC_RAW 0x66 por el EC, sin keycode): watcher userspace -> IPC del plugin internal-keyboard
 spawn-at-startup "/home/diegral/.local/bin/fnf8-internal-keyboard.py"
+// Rain-glass lockscreen daemon (quickshell, PAM via hyprlock service).
+spawn-at-startup "qs" "-p" "/home/diegral/.config/quickshell-lock-rain" "-d"
 
 // Niri imports normal systemd/desktop autostart. Hokum is already an enabled
 // user service, so the existing notification daemon is retained unchanged.
@@ -164,18 +178,18 @@ binds {
     // keyd emits Super+O only when Meta is tapped by itself.
     Mod+O { spawn-sh "qs ipc call shell hub"; }
     Mod+V { spawn-sh "qs ipc call shell clipboard"; }
-    Mod+L { spawn "hyprlock"; }
+    Mod+L { spawn-sh "qs -p $HOME/.config/quickshell-lock-rain ipc call lockrain lock || hyprlock"; }
     // Kept as a backup shortcut for the control center.
     Mod+Shift+C { spawn-sh "noctalia msg panel-toggle control-center"; }
     Mod+Shift+A { spawn-sh "/home/diegral/.local/bin/quick-color.sh"; }
     Mod+Shift+T { spawn-sh "/home/diegral/.local/bin/quick-ocr.sh"; }
     Mod+Period { spawn "plasma-emojier"; }
-    Ctrl+Alt+L { spawn-sh "gtk-launch org.localsend.localsend_app"; }
-    Ctrl+Alt+S { spawn "spotifast"; }
-    Ctrl+Alt+W { spawn "zapfast"; }
+    Ctrl+Alt+S { spawn "/home/diegral/.local/bin/fast-below" "spotifast" "spotifast"; }
+    Ctrl+Alt+W { spawn "/home/diegral/.local/bin/fast-below" "zapfast" "zapfast"; }
     Ctrl+Alt+D { spawn "gtk-launch" "draw"; }
     Ctrl+Alt+T { spawn "/home/diegral/.local/bin/t3code"; }
     Ctrl+Alt+C { spawn "/home/diegral/.local/bin/t3code"; }
+    Ctrl+Alt+M { spawn "/usr/bin/crypt"; }
     // Noctalia owns the screenshot UI.
     Print { spawn-sh "/home/diegral/.local/bin/quick-shot.sh screen"; }
     Mod+Shift+S { spawn-sh "/home/diegral/.local/bin/quick-shot.sh region"; }
@@ -276,7 +290,7 @@ binds {
     XF86AudioPlay allow-when-locked=true { spawn-sh "playerctl play-pause && qs ipc call shell mediaAction play"; }
     XF86AudioNext allow-when-locked=true { spawn-sh "playerctl next && qs ipc call shell mediaAction next"; }
     XF86AudioPrev allow-when-locked=true { spawn-sh "playerctl previous && qs ipc call shell mediaAction prev"; }
-    Super+Alt+L allow-when-locked=true { spawn "swaylock"; }
+    Super+Alt+L allow-when-locked=true { spawn-sh "qs -p $HOME/.config/quickshell-lock-rain ipc call lockrain lock || hyprlock"; }
     // Ctrl+Alt+Delete only opens the Noctalia session menu (shutdown, logout, suspend...); it does not act on anything.
     Ctrl+Alt+Delete { spawn-sh "qs ipc call shell session"; }
     // MSI Fn+touchpad (GL66 11UGKV): la EC emite Ctrl+Meta+F21 por el teclado AT.
@@ -295,6 +309,12 @@ binds {
 // Included at the end so these rules override the generic 0.5 default above.
 include "window-sizes.kdl"
 
+// Nuvio opens cleanly at full column width instead of 50%.
+window-rule {
+    match app-id=r#"^com-nuvio-app-MainKt$"#
+    default-column-width { proportion 1.0; }
+}
+
 // Blur global mas oscuro: saturacion reducida (apaga los colores vivos del
 // fondo) + ruido leve contra el banding. Ajustable: 1.0 = normal, ~0.6 gris.
 blur {
@@ -304,19 +324,58 @@ blur {
     saturation 1.15
 }
 
-// Quickshell panels are SOLID: no blur/xray background effects, only the
-// corner geometry below.
+// Barless top edge: floating widgets only (no bar blur).
 layer-rule {
     match namespace="^quickshell-bar$"
-    geometry-corner-radius 12
 }
 
+// Floating Liquid Glass drop panels (all 4 corners rounded, blur clipped to
+// the animated panel shape via Quickshell BackgroundEffect.blurRegion).
 layer-rule {
     match namespace="^quickshell-panel$"
-    geometry-corner-radius 0 0 18 18
+    geometry-corner-radius 20
+    background-effect {
+        blur true
+        xray false
+    }
 }
 
+// Floating Liquid Glass notification stack.
+layer-rule {
+    match namespace="^quickshell-notif$"
+    geometry-corner-radius 20
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Floating Liquid Glass OSD pill.
 layer-rule {
     match namespace="^quickshell-osd$"
     geometry-corner-radius 22
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Full-screen overlay windows whose cards clip blur via BackgroundEffect.blurRegion
+// (Launcher, Clipboard, SessionMenu).
+layer-rule {
+    match namespace="^quickshell-glass$"
+    background-effect {
+        blur true
+        xray false
+    }
+}
+
+// Ardia 2 Command Bar (Ctrl+T / Ctrl+L) with real Niri 3-pass GPU Liquid Glass blur.
+layer-rule {
+    match namespace="^ardia-command-bar$"
+    geometry-corner-radius 18
+    background-effect {
+        blur true
+        xray false
+    }
 }

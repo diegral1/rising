@@ -19,7 +19,7 @@ PanelWindow {
         if (showing) { osdCloseT.stop(); _shown = true; }
         else osdCloseT.restart();
     }
-    Timer { id: osdCloseT; interval: Theme.durationEffectsFast + 30; onTriggered: osdWin._shown = false }
+    Timer { id: osdCloseT; interval: Theme.durationEffects + 30; onTriggered: osdWin._shown = false }
 
     visible: _shown
     WlrLayershell.layer: WlrLayer.Overlay
@@ -35,7 +35,7 @@ PanelWindow {
         bottom: 36
     }
 
-    implicitWidth: mode === "text" ? Math.max(240, textRow.implicitWidth + 36) : 236
+    implicitWidth: mode === "text" ? Math.max(244, textRow.implicitWidth + 38) : 244
     implicitHeight: 44
     color: "transparent"
 
@@ -134,17 +134,12 @@ PanelWindow {
         }
     }
 
-    Rectangle {
+    Item {
         anchors.fill: parent
-        radius: 22
-        clip: true
-        color: Theme.bgTranslucent
-        border.width: 1
-        border.color: Theme.borderTranslucent
-
         opacity: osdWin.showing ? 1.0 : 0.0
+        scale: osdWin.showing ? 1.0 : 0.94
         transform: Translate {
-            y: osdWin.showing ? 0 : 10
+            y: osdWin.showing ? 0 : 12
             Behavior on y {
                 NumberAnimation {
                     duration: osdWin.showing ? Theme.durationSpatialFast : Theme.durationEffectsFast
@@ -160,13 +155,26 @@ PanelWindow {
                 easing.bezierCurve: Theme.curveEffects
             }
         }
+        Behavior on scale {
+            NumberAnimation {
+                duration: osdWin.showing ? Theme.durationSpatialFast : Theme.durationEffectsFast
+                easing.type: Easing.Bezier
+                easing.bezierCurve: Theme.curveSpatial
+            }
+        }
+
+        GlassFrame {
+            anchors.fill: parent
+            radius: 22
+            fillColor: Theme.osdTranslucent
+        }
 
         // Volume / Brightness bar layout
         RowLayout {
             visible: osdWin.mode === "bar"
             anchors.fill: parent
-            anchors.leftMargin: 14
-            anchors.rightMargin: 14
+            anchors.leftMargin: 15
+            anchors.rightMargin: 15
             spacing: 10
 
             Text {
@@ -187,7 +195,13 @@ PanelWindow {
                     height: parent.height
                     radius: 3
                     color: osdWin.muted ? Theme.danger : Theme.accent
-                    Behavior on width { NumberAnimation { duration: 100 } }
+                    Behavior on width {
+                        NumberAnimation {
+                            duration: 120
+                            easing.type: Easing.Bezier
+                            easing.bezierCurve: Theme.curveSpatialFast
+                        }
+                    }
                 }
             }
 

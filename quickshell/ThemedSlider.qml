@@ -14,7 +14,7 @@ Slider {
         width: ts.availableWidth
         height: implicitHeight
         radius: 3
-        color: Theme.bgTranslucent
+        color: Theme.surfaceWell
 
         Rectangle {
             width: ts.visualPosition * parent.width
@@ -33,10 +33,14 @@ Slider {
         color: Theme.text
         border.width: 2
         border.color: ts.trackColor
-        scale: ts.pressed ? 1.15 : 1.0
+        scale: ts.pressed ? 1.14 : (ts.hovered ? 1.06 : 1.0)
 
         Behavior on scale {
-            NumberAnimation { duration: 100 }
+            NumberAnimation {
+                duration: Theme.durationEffectsFast
+                easing.type: Easing.Bezier
+                easing.bezierCurve: Theme.curveSpatialFast
+            }
         }
     }
 }

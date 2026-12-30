@@ -80,7 +80,7 @@ Scope {
         id: notifWin
         visible: notifScope.activeNotifs.length > 0
         WlrLayershell.layer: WlrLayer.Overlay
-        WlrLayershell.namespace: "quickshell-panel"
+        WlrLayershell.namespace: "quickshell-notif"
         WlrLayershell.exclusionMode: ExclusionMode.Ignore
 
         anchors {
@@ -89,188 +89,182 @@ Scope {
         }
 
         margins {
-            top: 44
-            right: 10
+            top: 46
+            right: 12
         }
 
-        implicitWidth: 344
-        implicitHeight: col.implicitHeight + 18
+        implicitWidth: 348
+        implicitHeight: col.implicitHeight + 20
         color: "transparent"
 
-        Rectangle {
+        GlassFrame {
             anchors.fill: parent
-            topLeftRadius: 0
-            topRightRadius: 0
-            bottomLeftRadius: 18
-            bottomRightRadius: 18
-            color: Theme.bgTranslucent
+            radius: Theme.panelRadius
+        }
 
-            ColumnLayout {
-                id: col
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: 9
-                spacing: 7
+        ColumnLayout {
+            id: col
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 10
+            spacing: 7
 
-                Repeater {
-                    model: notifScope.activeNotifs
-                    delegate: Rectangle {
-                        id: card
-                        required property var modelData
-                        readonly property string iconSrc: notifScope.resolveIcon(modelData)
+            Repeater {
+                model: notifScope.activeNotifs
+                delegate: Rectangle {
+                    id: card
+                    required property var modelData
+                    readonly property string iconSrc: notifScope.resolveIcon(modelData)
 
-                        Layout.fillWidth: true
-                        implicitHeight: innerCol.implicitHeight + 16
-                        radius: 12
-                        color: cardHover.containsMouse ? Theme.surfaceHover : Theme.surfaceTranslucent
-                        Behavior on color { ColorAnimation { duration: 120 } }
+                    Layout.fillWidth: true
+                    implicitHeight: innerCol.implicitHeight + 16
+                    radius: 13
+                    color: cardHover.containsMouse ? Theme.surfaceElevated : Theme.surfaceTranslucent
+                    border.width: 1
+                    border.color: cardHover.containsMouse ? Theme.borderTranslucent : Theme.dividerSubtle
+                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
 
-                        // Enter: fade + short slide-in on the repo curves.
-                        opacity: 0
-                        transform: Translate {
-                            id: cardSlide
-                            x: 18
-                            Behavior on x { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
+                    opacity: 0
+                    transform: Translate {
+                        id: cardSlide
+                        x: 16
+                        Behavior on x { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
+                    }
+                    Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
+                    Component.onCompleted: { card.opacity = 1; cardSlide.x = 0; }
+
+                    MouseArea {
+                        id: cardHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            notifScope.focusSourceApp(card.modelData);
+                            notifScope.removeNotif(card.modelData);
                         }
-                        Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
-                        Component.onCompleted: { card.opacity = 1; cardSlide.x = 0; }
+                    }
 
-                        // Click anywhere on notification body -> focus source app in Niri & dismiss!
-                        MouseArea {
-                            id: cardHover
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                notifScope.focusSourceApp(card.modelData);
-                                notifScope.removeNotif(card.modelData);
-                            }
-                        }
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        anchors.bottom: parent.bottom
+                        anchors.margins: 7
+                        width: 3
+                        radius: 2
+                        color: Theme.accent
+                    }
 
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.top: parent.top
-                            anchors.bottom: parent.bottom
-                            anchors.margins: 7
-                            width: 3
-                            radius: 2
-                            color: Theme.accent
-                        }
+                    ColumnLayout {
+                        id: innerCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.leftMargin: 16
+                        anchors.rightMargin: 10
+                        anchors.topMargin: 8
+                        spacing: 5
 
-                        ColumnLayout {
-                            id: innerCol
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.top: parent.top
-                            anchors.leftMargin: 16
-                            anchors.rightMargin: 10
-                            anchors.topMargin: 8
-                            spacing: 5
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 7
 
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 7
-
-                                // App logo
-                                Item {
-                                    visible: card.iconSrc !== ""
-                                    implicitWidth: 18
-                                    implicitHeight: 18
-                                    IconImage {
-                                        anchors.centerIn: parent
-                                        implicitSize: 17
-                                        source: card.iconSrc
-                                    }
-                                }
-
-                                Text {
-                                    text: card.modelData.appName || "Notification"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 10
-                                    font.bold: true
-                                    color: Theme.accent
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                }
-
-                                Text {
-                                    text: "✕"
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 11
-                                    color: Theme.textMuted
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        anchors.margins: -5
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            card.modelData.dismiss();
-                                            notifScope.removeNotif(card.modelData);
-                                        }
-                                    }
+                            Item {
+                                visible: card.iconSrc !== ""
+                                implicitWidth: 18
+                                implicitHeight: 18
+                                IconImage {
+                                    anchors.centerIn: parent
+                                    implicitSize: 17
+                                    source: card.iconSrc
                                 }
                             }
 
                             Text {
-                                Layout.fillWidth: true
-                                text: card.modelData.summary || ""
+                                text: card.modelData.appName || "Notification"
                                 font.family: Theme.fontFamily
-                                font.pixelSize: 12
+                                font.pixelSize: 10
                                 font.bold: true
-                                color: Theme.text
-                                wrapMode: Text.WordWrap
-                            }
-
-                            Text {
-                                visible: (card.modelData.body || "") !== ""
+                                color: Theme.accent
                                 Layout.fillWidth: true
-                                text: card.modelData.body || ""
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 11
-                                color: Theme.textMuted
-                                wrapMode: Text.WordWrap
-                                maximumLineCount: 3
                                 elide: Text.ElideRight
                             }
 
-                            // Clickable Notification Action Buttons!
-                            Flow {
-                                visible: card.modelData.actions && card.modelData.actions.length > 0
-                                Layout.fillWidth: true
-                                Layout.topMargin: 2
-                                spacing: 6
+                            Text {
+                                text: "✕"
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                color: Theme.textMuted
+                                MouseArea {
+                                    anchors.fill: parent
+                                    anchors.margins: -5
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        card.modelData.dismiss();
+                                        notifScope.removeNotif(card.modelData);
+                                    }
+                                }
+                            }
+                        }
 
-                                Repeater {
-                                    model: card.modelData.actions || []
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        implicitWidth: actTxt.implicitWidth + 18
-                                        implicitHeight: 24
-                                        radius: 8
-                                        color: actM.containsMouse ? Theme.accent : Theme.bgTranslucent
-                                        border.width: 1
-                                        border.color: Theme.borderTranslucent
-                                        Behavior on color { ColorAnimation { duration: 110 } }
+                        Text {
+                            Layout.fillWidth: true
+                            text: card.modelData.summary || ""
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: Theme.text
+                            wrapMode: Text.WordWrap
+                        }
 
-                                        Text {
-                                            id: actTxt
-                                            anchors.centerIn: parent
-                                            text: modelData.text || "Open"
-                                            font.family: Theme.fontFamily
-                                            font.pixelSize: 10
-                                            font.bold: true
-                                            color: actM.containsMouse ? Theme.bg : Theme.text
-                                        }
+                        Text {
+                            visible: (card.modelData.body || "") !== ""
+                            Layout.fillWidth: true
+                            text: card.modelData.body || ""
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            color: Theme.textMuted
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 3
+                            elide: Text.ElideRight
+                        }
 
-                                        MouseArea {
-                                            id: actM
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                modelData.invoke();
-                                                notifScope.removeNotif(card.modelData);
-                                            }
+                        Flow {
+                            visible: card.modelData.actions && card.modelData.actions.length > 0
+                            Layout.fillWidth: true
+                            Layout.topMargin: 2
+                            spacing: 6
+
+                            Repeater {
+                                model: card.modelData.actions || []
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    implicitWidth: actTxt.implicitWidth + 18
+                                    implicitHeight: 24
+                                    radius: 8
+                                    color: actM.containsMouse ? Theme.accent : Theme.surfaceWell
+                                    border.width: 1
+                                    border.color: Theme.borderTranslucent
+                                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
+
+                                    Text {
+                                        id: actTxt
+                                        anchors.centerIn: parent
+                                        text: modelData.text || "Open"
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 10
+                                        font.bold: true
+                                        color: actM.containsMouse ? Theme.bg : Theme.text
+                                    }
+
+                                    MouseArea {
+                                        id: actM
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            modelData.invoke();
+                                            notifScope.removeNotif(card.modelData);
                                         }
                                     }
                                 }

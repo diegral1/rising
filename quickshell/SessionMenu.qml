@@ -30,11 +30,24 @@ PanelWindow {
 
     color: "transparent"
 
-    // Scrim as a fading rect (not the window color) so it can join the
-    // close animation instead of cutting out when the window unmaps.
+    // Clip Niri GPU blur strictly to the centered floating Liquid Glass card
+    BackgroundEffect.blurRegion: Region {
+        item: sessBlurProxy
+        radius: 22
+    }
+
+    Item {
+        id: sessBlurProxy
+        x: sessCard.x
+        y: sessCard.y
+        width: sessWin.open ? sessCard.width : 1
+        height: sessWin.open ? sessCard.height : 1
+    }
+
+    // Soft dim scrim over desktop
     Rectangle {
         anchors.fill: parent
-        color: Qt.rgba(0, 0, 0, 0.45)
+        color: Qt.rgba(0, 0, 0, 0.36)
         opacity: sessWin.open ? 1.0 : 0.0
         Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
     }
@@ -49,26 +62,38 @@ PanelWindow {
         Keys.onEscapePressed: sessWin.open = false
     }
 
-    Rectangle {
+    Item {
+        id: sessCard
         anchors.centerIn: parent
-        width: 470
-        height: 150
-        radius: 20
-        color: Theme.bgTranslucent
-        border.width: 1.5
-        border.color: Theme.borderTranslucent
+        width: 486
+        height: 154
 
         opacity: sessWin.open ? 1.0 : 0.0
         scale: sessWin.open ? 1.0 : 0.94
         Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
         Behavior on scale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
 
+        // Outside-only crisp glass outline + soft halo
+        Rectangle {
+            x: -3; y: -1; width: parent.width + 6; height: parent.height + 5
+            radius: 25; color: "transparent"; border.width: 3; border.color: Qt.rgba(0, 0, 0, 0.08); antialiasing: true
+        }
+        Rectangle {
+            x: -1; y: -1; width: parent.width + 2; height: parent.height + 2
+            radius: 23; color: "transparent"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.30); antialiasing: true
+        }
+
+        GlassFrame {
+            anchors.fill: parent
+            radius: 22
+        }
+
         MouseArea { anchors.fill: parent }
 
         RowLayout {
             anchors.fill: parent
-            anchors.margins: 18
-            spacing: 12
+            anchors.margins: 16
+            spacing: 10
 
             Repeater {
                 model: [
@@ -85,9 +110,11 @@ PanelWindow {
                     radius: 14
                     color: btnM.containsMouse ? (modelData.danger ? Theme.danger : Theme.accent) : Theme.surfaceTranslucent
                     border.width: 1
-                    border.color: btnM.containsMouse ? "transparent" : Theme.borderTranslucent
+                    border.color: btnM.containsMouse ? "transparent" : Theme.dividerSubtle
+                    scale: btnM.pressed ? 0.95 : (btnM.containsMouse ? 1.02 : 1.0)
 
-                    Behavior on color { ColorAnimation { duration: 140 } }
+                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
+                    Behavior on scale { NumberAnimation { duration: Theme.durationEffectsFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatialFast } }
 
                     ColumnLayout {
                         anchors.centerIn: parent

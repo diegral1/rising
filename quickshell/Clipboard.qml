@@ -12,6 +12,7 @@ PanelWindow {
     visible: _shown
 
     WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "quickshell-glass"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
@@ -31,7 +32,21 @@ PanelWindow {
     property bool positioned: false
     property int queueLeft: 0
 
-    // True when a text preview looks like a key/token/password (preview gets blurred only).
+    // Clip Niri GPU blur strictly to the cursor-anchored Liquid Glass card
+    BackgroundEffect.blurRegion: Region {
+        item: clipBlurProxy
+        radius: 18
+    }
+
+    Item {
+        id: clipBlurProxy
+        x: clipWin.positioned ? Math.max(0, clipCard.x) : 0
+        y: clipWin.positioned ? Math.max(0, clipCard.y) : 0
+        width: (clipWin.positioned && clipWin.open) ? clipCard.width : 1
+        height: (clipWin.positioned && clipWin.open) ? clipCard.height : 1
+    }
+
+    // True when a text preview looks like a key/token/password
     function looksSecret(s) {
         if (!s) return false;
         if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(s)) return true;
@@ -51,7 +66,6 @@ PanelWindow {
         return tok.length > 4 ? tok.slice(0, 4) + "•".repeat(10) : tok;
     }
 
-    // Password-style mask: first 4 chars + dots, only over the secret-looking part.
     function maskSecrets(s) {
         let out = s;
         out = out.replace(/(Bearer\s+)(\S{10,})/gi, (m, p1, p2) => p1 + clipWin.maskToken(p2));
@@ -74,8 +88,8 @@ PanelWindow {
         }
     }
 
-    readonly property int cardW: 440
-    readonly property int cardH: 470
+    readonly property int cardW: 444
+    readonly property int cardH: 472
 
     Timer { id: clipCloseT; interval: Theme.durationSpatial + 30; onTriggered: clipWin._shown = false }
 
@@ -95,7 +109,6 @@ PanelWindow {
         }
     }
 
-    // List cliphist entries and decode image thumbnails into /tmp/cliphist-thumbs/
     Process {
         id: listProc
         command: ["bash", "-c",
@@ -138,13 +151,12 @@ PanelWindow {
     function placeAtCursor(mx, my) {
         const margin = 14;
         const maxX = Math.max(margin, clipWin.width - cardW - margin);
-        const maxY = Math.max(46, clipWin.height - cardH - margin);
+        const maxY = Math.max(48, clipWin.height - cardH - margin);
         popupX = Math.max(margin, Math.min(mx - 20, maxX));
-        popupY = Math.max(46, Math.min(my - 20, maxY));
+        popupY = Math.max(48, Math.min(my - 20, maxY));
         positioned = true;
     }
 
-    // Backdrop: captures cursor immediately on hover/move to snap popup to cursor, click closes
     MouseArea {
         anchors.fill: parent
         hoverEnabled: true
@@ -153,28 +165,39 @@ PanelWindow {
         onClicked: clipWin.open = false
     }
 
-    Rectangle {
+    Item {
         id: clipCard
         visible: clipWin.positioned
-        opacity: clipWin.positioned ? 1.0 : 0.0
+        opacity: (clipWin.positioned && clipWin.open) ? 1.0 : 0.0
         x: clipWin.popupX
         y: clipWin.popupY
         width: clipWin.cardW
         height: clipWin.cardH
-        radius: 16
-        color: Theme.bg
-        border.width: 1
-        border.color: Theme.borderTranslucent
 
         transform: Scale {
             origin.x: clipCard.width / 2
             origin.y: 0
-            xScale: clipWin.positioned ? 1.0 : 0.86
-            yScale: clipWin.positioned ? 1.0 : 0.86
+            xScale: (clipWin.positioned && clipWin.open) ? 1.0 : 0.94
+            yScale: (clipWin.positioned && clipWin.open) ? 1.0 : 0.94
             Behavior on xScale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
             Behavior on yScale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
         }
         Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
+
+        // Outside-only crisp glass outline + soft halo
+        Rectangle {
+            x: -3; y: -1; width: parent.width + 6; height: parent.height + 5
+            radius: 21; color: "transparent"; border.width: 3; border.color: Qt.rgba(0, 0, 0, 0.07); antialiasing: true
+        }
+        Rectangle {
+            x: -1; y: -1; width: parent.width + 2; height: parent.height + 2
+            radius: 19; color: "transparent"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.30); antialiasing: true
+        }
+
+        GlassFrame {
+            anchors.fill: parent
+            radius: 18
+        }
 
         MouseArea { anchors.fill: parent }
 
@@ -191,6 +214,7 @@ PanelWindow {
                     implicitWidth: qLabel.implicitWidth + 16; implicitHeight: 24; radius: 8
                     color: qMouse.containsMouse ? Theme.danger : Theme.surfaceTranslucent
                     border.width: 1; border.color: qMouse.containsMouse ? Theme.danger : Theme.borderTranslucent
+                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
                     Text { id: qLabel; anchors.centerIn: parent; text: "ráfaga ×" + clipWin.queueLeft + " ✕"; font.family: Theme.fontFamily; font.pixelSize: 10; font.bold: true; color: qMouse.containsMouse ? Theme.bg : Theme.accent }
                     MouseArea {
                         id: qMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -204,6 +228,8 @@ PanelWindow {
                 Rectangle {
                     implicitWidth: 60; implicitHeight: 24; radius: 8
                     color: clrM.containsMouse ? Theme.danger : Theme.surfaceTranslucent
+                    border.width: 1; border.color: clrM.containsMouse ? Theme.danger : Theme.dividerSubtle
+                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
                     Text { anchors.centerIn: parent; text: "Clear"; font.family: Theme.fontFamily; font.pixelSize: 10; font.bold: true; color: clrM.containsMouse ? Theme.bg : Theme.textMuted }
                     MouseArea {
                         id: clrM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -251,17 +277,18 @@ PanelWindow {
                     required property var modelData
                     width: ListView.view.width
                     implicitHeight: modelData.isImage ? 92 : 56
-                    radius: 10
-                    color: cMouse.containsMouse ? Theme.surfaceHover : Theme.surfaceTranslucent
-                    border.width: cMouse.containsMouse ? 1 : 0
-                    border.color: Theme.accent
+                    radius: 11
+                    color: cMouse.containsMouse ? Theme.surfaceElevated : Theme.surfaceTranslucent
+                    border.width: 1
+                    border.color: cMouse.containsMouse ? Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.45) : Theme.dividerSubtle
+                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
+                    Behavior on border.color { ColorAnimation { duration: Theme.durationEffectsFast } }
 
                     RowLayout {
                         anchors.fill: parent
                         anchors.margins: 8
                         spacing: 10
 
-                        // Image preview thumbnail when entry is an image
                         Image {
                             visible: modelData.isImage
                             source: modelData.isImage ? ("file://" + modelData.thumb) : ""

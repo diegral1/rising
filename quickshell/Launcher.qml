@@ -12,6 +12,7 @@ PanelWindow {
     visible: _shown
 
     WlrLayershell.layer: WlrLayer.Overlay
+    WlrLayershell.namespace: "quickshell-glass"
     WlrLayershell.exclusionMode: ExclusionMode.Ignore
     WlrLayershell.keyboardFocus: open ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
@@ -40,6 +41,20 @@ PanelWindow {
         } else {
             lCloseT.restart();
         }
+    }
+
+    // Clip Niri GPU blur strictly to the centered floating Liquid Glass card
+    BackgroundEffect.blurRegion: Region {
+        item: launcherBlurProxy
+        radius: Theme.panelRadius
+    }
+
+    Item {
+        id: launcherBlurProxy
+        x: launcherCard.x
+        y: launcherCard.y
+        width: launcherWin.open ? Math.max(1, launcherCard.width) : 1
+        height: launcherWin.open ? Math.max(1, launcherCard.height) : 1
     }
 
     // Inline math calculator when query starts with '='
@@ -94,35 +109,59 @@ PanelWindow {
         }
     }
 
-    // Backdrop click to close
+    // Subtle dim scrim + backdrop click to close
+    Rectangle {
+        anchors.fill: parent
+        color: Qt.rgba(0, 0, 0, 0.22)
+        opacity: launcherWin.open ? 1.0 : 0.0
+        Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
+    }
+
     MouseArea {
         anchors.fill: parent
         onClicked: launcherWin.open = false
     }
 
-    Rectangle {
+    Item {
         id: launcherCard
         anchors.centerIn: parent
-        width: 540
-        height: Math.min(470, 86 + (launcherWin.calcResult !== "" ? 56 : Math.min(launcherWin.filteredApps.length, 8) * 46))
-        radius: 18
-        color: Theme.bg
-        border.width: 1
-        border.color: Theme.borderTranslucent
+        width: 552
+        height: Math.min(480, 88 + (launcherWin.calcResult !== "" ? 58 : Math.min(launcherWin.filteredApps.length, 8) * 46))
 
-        // Repo Surface pattern: scale 0.86 from top-center on the spatial
-        // curve, fade on the effects curve.
         opacity: launcherWin.open ? 1.0 : 0.0
-        transform: Scale {
-            origin.x: launcherCard.width / 2
-            origin.y: 0
-            xScale: launcherWin.open ? 1.0 : 0.86
-            yScale: launcherWin.open ? 1.0 : 0.86
-            Behavior on xScale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
-            Behavior on yScale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
-        }
+        transform: [
+            Scale {
+                origin.x: launcherCard.width / 2
+                origin.y: launcherCard.height * 0.25
+                xScale: launcherWin.open ? 1.0 : 0.94
+                yScale: launcherWin.open ? 1.0 : 0.94
+                Behavior on xScale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
+                Behavior on yScale { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
+            },
+            Translate {
+                y: launcherWin.open ? 0 : -10
+                Behavior on y { NumberAnimation { duration: Theme.durationSpatial; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
+            }
+        ]
         Behavior on opacity { NumberAnimation { duration: Theme.durationEffects; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
-        Behavior on height { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.curveStandard } }
+        Behavior on height { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
+
+        // Outside-only crisp glass outline + soft halo
+        Rectangle {
+            x: -3; y: -1; width: parent.width + 6; height: parent.height + 5
+            radius: Theme.panelRadius + 3; color: "transparent"
+            border.width: 3; border.color: Qt.rgba(0, 0, 0, 0.07); antialiasing: true
+        }
+        Rectangle {
+            x: -1; y: -1; width: parent.width + 2; height: parent.height + 2
+            radius: Theme.panelRadius + 1; color: "transparent"
+            border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.30); antialiasing: true
+        }
+
+        GlassFrame {
+            anchors.fill: parent
+            radius: Theme.panelRadius
+        }
 
         MouseArea { anchors.fill: parent } // prevent backdrop close
 
@@ -131,14 +170,14 @@ PanelWindow {
             anchors.margins: 14
             spacing: 10
 
-            // Search box
+            // Search box (clean neutral wash inside Liquid Glass)
             Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: 44
-                radius: 12
+                radius: 13
                 color: Theme.surfaceTranslucent
                 border.width: 1
-                border.color: Theme.accent
+                border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.55)
 
                 RowLayout {
                     anchors.fill: parent
@@ -201,8 +240,8 @@ PanelWindow {
                 Layout.fillWidth: true
                 implicitHeight: 48
                 radius: 12
-                color: Theme.surfaceHover
-                border.width: 1; border.color: Theme.accent
+                color: Theme.surfaceElevated
+                border.width: 1; border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.55)
 
                 RowLayout {
                     anchors.fill: parent; anchors.margins: 12; spacing: 10
@@ -212,7 +251,7 @@ PanelWindow {
                 }
             }
 
-            // Apps list
+            // Apps list (clean neutral wash rows)
             ListView {
                 id: appList
                 visible: launcherWin.calcResult === ""
@@ -229,10 +268,11 @@ PanelWindow {
 
                     width: ListView.view.width
                     implicitHeight: 42
-                    radius: 10
-                    color: selected ? Theme.surfaceHover : (rowMouse.containsMouse ? Theme.surfaceTranslucent : "transparent")
+                    radius: 11
+                    color: selected ? Theme.surfaceElevated : (rowMouse.containsMouse ? Theme.surfaceTranslucent : "transparent")
                     border.width: selected ? 1 : 0
-                    border.color: Theme.accent
+                    border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.45)
+                    Behavior on color { ColorAnimation { duration: Theme.durationEffectsFast } }
 
                     RowLayout {
                         anchors.fill: parent

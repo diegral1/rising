@@ -125,9 +125,9 @@ PanelWindow {
     Process {
         id: scanProc
         command: ["bash", "-c",
-            "find \"$HOME/Wallpapers\" \"$HOME/Downloads\" -maxdepth 3 -type f " +
+            "find \"$HOME/Wallpapers\" -maxdepth 1 -type f " +
             "\\( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \\) " +
-            "! -path '*/LocalSend/*' 2>/dev/null | sort"
+            "2>/dev/null | sort"
         ]
         property var _buf: []
         onRunningChanged: if (running) _buf = []

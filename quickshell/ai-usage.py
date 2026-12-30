@@ -558,9 +558,18 @@ def main():
     for r in RANGES:
         ranges[str(r)] = aggregate(buckets, r, max_day, exact_sessions if r == 0 else None)
 
+    # The panel's "updated" label refers to the LIMITS data, whose real
+    # check time is each window's checkedAt (when T3 last fetched that
+    # provider) — not read_at, which is only when T3 last rebuilt its
+    # usage-summary cache and can lag hours behind fresh limit checks.
+    checked_dts = [parse_iso(lim.get("checkedAt", "")) for lim in limits]
+    checked_dts = [d for d in checked_dts if d is not None]
+    limits_checked_at = max(checked_dts) if checked_dts else None
+
+    shown_at = limits_checked_at or read_at
     stale = True
-    if read_at:
-        stale = (now - read_at).total_seconds() > 24 * 3600
+    if shown_at:
+        stale = (now - shown_at).total_seconds() > 24 * 3600
 
     # Group limits per provider/account for the panel's Limits page.
     limit_groups = []
@@ -581,6 +590,7 @@ def main():
         "generatedAt": now.isoformat(),
         "source": source,
         "readAt": read_at.isoformat() if read_at else "",
+        "limitsCheckedAt": limits_checked_at.isoformat() if limits_checked_at else "",
         "stale": stale,
         "ranges": ranges,
         "limits": limits,

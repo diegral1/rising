@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+WALL_DIR="$HOME/Wallpapers"
+mkdir -p "$WALL_DIR"
+
+if [ $# -ge 1 ]; then
+  SRC="$1"
+  if [ ! -f "$SRC" ]; then
+    echo "No existe la imagen: $SRC" >&2
+    exit 1
+  fi
+  EXT="${SRC##*.}"
+  EXT="$(printf '%s' "$EXT" | tr '[:upper:]' '[:lower:]')"
+  case "$EXT" in
+    jpg|jpeg|png|webp) ;;
+    *) EXT="jpg" ;;
+  esac
+  TARGET="$WALL_DIR/main.$EXT"
+  if [ "$(readlink -f "$SRC")" != "$(readlink -f "$TARGET" 2>/dev/null || echo "")" ]; then
+    find "$WALL_DIR" -maxdepth 1 -type f -iname 'main.*' ! -name "main.$EXT" -delete
+    cp -f "$SRC" "$TARGET"
+  fi
+else
+  TARGET="$(find "$WALL_DIR" -maxdepth 1 -type f -iname 'main.*' | head -n 1 || true)"
+  if [ -z "$TARGET" ]; then
+    echo "No hay ningún archivo main.* en $WALL_DIR" >&2
+    exit 1
+  fi
+fi
+
+"$HOME/.config/quickshell/theme-ctl.sh" wallpaper "$TARGET"
+echo "Wallpaper activo: $TARGET"

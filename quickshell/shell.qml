@@ -22,11 +22,13 @@ ShellRoot {
 
     Bar {
         id: bar
-        // `attached` (not `open`): the square bar corner must survive the
-        // whole close retract, or it rounds off while the panel is still
-        // shrinking beneath it and leaves a notch (see DropPanel).
-        leftAttached: battery.attached
-        rightAttached: monitor.attached || home.attached || media.attached || ai.attached || software.attached || notifications.activeNotifs.length > 0
+        calendarActive: calendar.open
+        batteryActive: battery.open
+        monitorActive: monitor.open
+        homeActive: home.open
+        mediaActive: media.open
+        aiActive: ai.open
+        softwareActive: software.open
         onToggleCalendar: { closeAll("calendar"); calendar.open = !calendar.open; }
         onToggleBattery: { closeAll("battery"); battery.open = !battery.open; }
         onToggleMonitor: { closeAll("monitor"); monitor.open = !monitor.open; }
@@ -48,11 +50,8 @@ ShellRoot {
         }
     }
     // Click-outside catcher for Super-opened Home (stickyMode): two
-    // transparent windows covering the screen EXCEPT the panel rect
+    // transparent windows covering the screen EXCEPT the floating panel rect
     // (top strip y<44 stays with the Bar, so the gear still toggles).
-    // Geometry-excluded, so panel clicks never reach them regardless
-    // of layer stacking. Must be ShellRoot siblings — PanelWindows
-    // nested inside another PanelWindow never map.
     PanelWindow {
         id: homeOutsideLeft
         visible: home.open && home.stickyMode
@@ -62,8 +61,8 @@ ShellRoot {
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         anchors { top: true; bottom: true; left: true; right: true }
         margins {
-            top: 44
-            right: home.panelWidth + home.rightOffset
+            top: 34
+            right: home.panelWidth + home.rightOffset + 8
         }
         color: "transparent"
         MouseArea { anchors.fill: parent; onClicked: home.open = false }
@@ -76,7 +75,7 @@ ShellRoot {
         WlrLayershell.exclusionMode: ExclusionMode.Ignore
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
         anchors { top: true; bottom: true; left: true; right: true }
-        margins { top: 44 + home.panelHeight }
+        margins { top: 36 + home.panelHeight + 8 }
         color: "transparent"
         MouseArea { anchors.fill: parent; onClicked: home.open = false }
     }

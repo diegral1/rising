@@ -441,7 +441,7 @@ DropPanel {
                                 Rectangle {
                                     Layout.alignment: Qt.AlignVCenter
                                     implicitWidth: 26; implicitHeight: 26; radius: 8
-                                    color: launchM.containsMouse ? Theme.surfaceHover : Theme.surface
+                                    color: launchM.containsMouse ? Theme.surfaceHover : Theme.surfaceTranslucent
                                     Behavior on color { ColorAnimation { duration: 140 } }
                                     Text {
                                         anchors.centerIn: parent; text: "󰏌"
@@ -597,7 +597,7 @@ DropPanel {
                         Rectangle {
                             visible: !swWin.busy
                             implicitWidth: 22; implicitHeight: 22; radius: 7
-                            color: disM.containsMouse ? Theme.surfaceHover : Theme.surface
+                            color: disM.containsMouse ? Theme.surfaceHover : Theme.surfaceTranslucent
                             Behavior on color { ColorAnimation { duration: 140 } }
                             Text {
                                 anchors.centerIn: parent; text: "✕"

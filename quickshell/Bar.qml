@@ -19,11 +19,23 @@ PanelWindow {
     signal toggleAi()
     signal toggleSoftware()
 
-    property bool trayExpanded: false
+    // Active-panel indicators for Ardia-style glowing glass pills
+    property bool calendarActive: false
+    property bool batteryActive: false
+    property bool monitorActive: false
+    property bool homeActive: false
+    property bool mediaActive: false
+    property bool aiActive: false
+    property bool softwareActive: false
+
+    // Kept for backwards compatibility (unused in barless mode)
     property bool leftAttached: false
     property bool rightAttached: false
+
+    property bool trayExpanded: false
     property int ramPct: 0
     property var cavaBars: [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
+    readonly property color barInk: "#ffffff"
 
     // Brief mini media-action feedback icon to the LEFT of Media Viewer
     property string mediaActionIcon: ""
@@ -50,17 +62,43 @@ PanelWindow {
     }
 
     margins {
-        // 6px above the bar == 6px below it to the window (bar bottom =
-        // 6+38=44; window top y=50 = margin 6 + exclusiveZone 38 + niri gap 6)
-        top: 6
-        left: 10
-        right: 10
+        top: 0
+        left: 0
+        right: 0
     }
 
-    implicitHeight: 38
-    exclusiveZone: 38
+    // Balanced barless top edge: 30px exclusiveZone (+ 6px niri gap = 36px window top),
+    // interactive band sits at y=6..30 (center y=18px = exact midpoint between y=0 and y=36).
+    implicitHeight: 36
+    exclusiveZone: 30
+    WlrLayershell.layer: WlrLayer.Top
     WlrLayershell.namespace: "quickshell-bar"
     color: "transparent"
+
+    mask: Region {
+        x: 0
+        y: 0
+        width: barWin.width
+        height: 34
+    }
+
+    // Hover-only smooth 1.2x scale wrapper (no circle/pill background)
+    component FloatingGlassPill: Item {
+        property bool hovered: false
+        property bool active: false
+        property bool pressed: false
+
+        scale: pressed ? 0.94 : (hovered ? 1.2 : 1.0)
+        transformOrigin: Item.Center
+
+        Behavior on scale {
+            NumberAnimation {
+                duration: Theme.durationSpatialFast
+                easing.type: Easing.Bezier
+                easing.bezierCurve: Theme.curveSpatialFast
+            }
+        }
+    }
 
     readonly property string activeIconSource: {
         const id = NiriState.activeAppId;
@@ -97,8 +135,7 @@ PanelWindow {
     readonly property bool musicPlaying: activeMedia !== null && activeMedia.playbackState === MprisPlaybackState.Playing
 
     // Lightweight Cava visualizer — ONLY runs when music is actively playing,
-    // and scoped to that music player's own audio stream (cava-music.py
-    // resolves its PipeWire node), not the whole-system monitor.
+    // and scoped to that music player's own audio stream.
     Process {
         id: cavaProc
         command: ["python3", Quickshell.env("HOME") + "/.config/quickshell/cava-music.py"]
@@ -164,154 +201,200 @@ PanelWindow {
     Item {
         anchors.fill: parent
 
-        Canvas {
-            id: barBg
-            anchors.fill: parent
-            antialiasing: true
-
-            onPaint: {
-                var ctx = getContext("2d");
-                var w = width, h = height, r = 12;
-                var bl = barWin.leftAttached ? 0 : r;
-                var br = barWin.rightAttached ? 0 : r;
-                ctx.reset();
-                if (w <= 0 || h <= 0) return;
-
-                ctx.beginPath();
-                ctx.moveTo(r, 0);
-                ctx.lineTo(w - r, 0);
-                ctx.quadraticCurveTo(w, 0, w, r);
-                ctx.lineTo(w, h - br);
-                if (br > 0) ctx.quadraticCurveTo(w, h, w - br, h);
-                ctx.lineTo(bl, h);
-                if (bl > 0) ctx.quadraticCurveTo(0, h, 0, h - bl);
-                ctx.lineTo(0, r);
-                ctx.quadraticCurveTo(0, 0, r, 0);
-                ctx.closePath();
-
-                ctx.fillStyle = Theme.bgTranslucent;
-                ctx.fill();
-            }
-
-            Connections { target: Theme; function onBgTranslucentChanged() { barBg.requestPaint(); } }
-            Connections { target: barWin; function onLeftAttachedChanged() { barBg.requestPaint(); } }
-            Connections { target: barWin; function onRightAttachedChanged() { barBg.requestPaint(); } }
-        }
-
-        // === LEFT: Compact Battery + Workspace Dots + Active App Icon + Collapsible System Tray ===
-        RowLayout {
+        // Interactive content band centered symmetrically between top edge (0) and Niri windows (36)
+        Item {
             anchors.left: parent.left
-            anchors.leftMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 8
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.topMargin: 6
+            height: 24
 
-            // Compact Horizontal Battery Icon (Far Left)
-            Rectangle {
-                implicitWidth: 34; implicitHeight: 24; radius: 7
-                color: batMouse.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                Behavior on color { ColorAnimation { duration: 140 } }
+            // === LEFT: Compact Battery · Workspace Dots · Active App · Collapsible Tray ===
+            RowLayout {
+                anchors.left: parent.left
+                anchors.leftMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
 
-                RowLayout {
-                    anchors.centerIn: parent
-                    spacing: 1
+                // Compact Horizontal Battery Pill (Far Left)
+                FloatingGlassPill {
+                    implicitWidth: 36; implicitHeight: 22
+                    hovered: batMouse.containsMouse
+                    active: barWin.batteryActive
+                    pressed: batMouse.pressed
 
-                    Rectangle {
-                        implicitWidth: 26; implicitHeight: 13
-                        radius: 3.5; clip: true
-                        color: Theme.bg
-                        border.width: 1.1
-                        border.color: barWin.batCharging ? Theme.success : (barWin.batPct <= 20 ? Theme.danger : Theme.accent)
+                    RowLayout {
+                        anchors.centerIn: parent
+                        spacing: 1.5
 
                         Rectangle {
-                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                            anchors.margins: 1.2; radius: 2
-                            width: Math.max(0, (parent.width - 2.4) * Math.min(1, barWin.batPct / 100))
-                            color: barWin.batCharging ? Qt.rgba(Theme.success.r, Theme.success.g, Theme.success.b, 0.38) : (barWin.batPct <= 20 ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.40) : Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.34))
-                            Behavior on width { NumberAnimation { duration: 300 } }
+                            implicitWidth: 26; implicitHeight: 13
+                            radius: 4; clip: true
+                            color: Theme.surfaceWell
+                            border.width: 1.1
+                            border.color: barWin.batCharging ? Theme.success : (barWin.batPct <= 20 ? Theme.danger : barWin.barInk)
+
+                            Rectangle {
+                                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                anchors.margins: 1.2; radius: 2.2
+                                width: Math.max(0, (parent.width - 2.4) * Math.min(1, barWin.batPct / 100))
+                                color: barWin.batCharging ? Qt.rgba(Theme.success.r, Theme.success.g, Theme.success.b, 0.42) : (barWin.batPct <= 20 ? Qt.rgba(Theme.danger.r, Theme.danger.g, Theme.danger.b, 0.45) : Qt.rgba(1, 1, 1, 0.30))
+                                Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatialFast } }
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: String(barWin.batPct)
+                                font.family: Theme.fontFamily; font.pixelSize: 8; font.bold: true
+                                color: barWin.barInk
+                                style: Text.Raised; styleColor: Theme.textShadow
+                            }
                         }
+
+                        Rectangle {
+                            implicitWidth: 2; implicitHeight: 5; radius: 1
+                            color: barWin.batCharging ? Theme.success : (barWin.batPct <= 20 ? Theme.danger : barWin.barInk)
+                        }
+                    }
+
+                    MouseArea { id: batMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleBattery() }
+                }
+
+                Rectangle { width: 1; height: 10; radius: 1; color: Qt.rgba(1, 1, 1, 0.22) }
+
+                // Workspace Dots (floating directly on the edge, Ardia smooth morph)
+                RowLayout {
+                    spacing: 6
+                    Repeater {
+                        model: NiriState.workspaces
+                        delegate: Rectangle {
+                            required property var modelData
+                            readonly property bool active: modelData.is_active || modelData.is_focused
+                            implicitWidth: active ? 22 : 7
+                            implicitHeight: 7
+                            radius: 4
+                            color: active ? barWin.barInk : (wsM.containsMouse ? Qt.rgba(1, 1, 1, 0.80) : Qt.rgba(1, 1, 1, 0.38))
+                            border.width: active ? 0 : 0.6
+                            border.color: Qt.rgba(0, 0, 0, 0.25)
+                            scale: wsM.containsMouse ? 1.2 : 1.0
+
+                            Behavior on scale {
+                                NumberAnimation {
+                                    duration: Theme.durationSpatialFast
+                                    easing.type: Easing.Bezier
+                                    easing.bezierCurve: Theme.curveSpatialFast
+                                }
+                            }
+                            Behavior on implicitWidth {
+                                NumberAnimation {
+                                    duration: Theme.durationSpatialFast
+                                    easing.type: Easing.Bezier
+                                    easing.bezierCurve: Theme.curveSpatial
+                                }
+                            }
+                            Behavior on color {
+                                ColorAnimation { duration: Theme.durationEffectsFast }
+                            }
+                            MouseArea {
+                                id: wsM
+                                anchors.fill: parent
+                                anchors.margins: -5
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: NiriState.focusWorkspace(modelData.idx)
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { visible: barWin.activeIconSource !== ""; width: 1; height: 10; radius: 1; color: Qt.rgba(1, 1, 1, 0.22) }
+
+                // Active App Icon
+                Item {
+                    visible: barWin.activeIconSource !== ""
+                    implicitWidth: 20; implicitHeight: 20
+                    opacity: visible ? 1.0 : 0.0
+                    Behavior on opacity { NumberAnimation { duration: Theme.durationEffectsFast } }
+                    IconImage { anchors.centerIn: parent; implicitSize: 16; source: barWin.activeIconSource }
+                }
+
+                // Collapsible System Tray
+                RowLayout {
+                    spacing: 4
+                    FloatingGlassPill {
+                        implicitWidth: 22; implicitHeight: 22
+                        hovered: trayHover.containsMouse
+                        active: barWin.trayExpanded
+                        pressed: trayHover.pressed
 
                         Text {
                             anchors.centerIn: parent
-                            text: String(barWin.batPct)
-                            font.family: Theme.fontFamily; font.pixelSize: 8; font.bold: true
-                            color: Theme.text
+                            text: barWin.trayExpanded ? "󰅁" : "󰅂"
+                            font.family: Theme.fontFamily; font.pixelSize: 14
+                            color: barWin.barInk
+                            style: Text.Raised; styleColor: Theme.textShadow
                         }
+                        MouseArea { id: trayHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: barWin.trayExpanded = !barWin.trayExpanded }
                     }
 
-                    Rectangle {
-                        implicitWidth: 2; implicitHeight: 5; radius: 1
-                        color: barWin.batCharging ? Theme.success : (barWin.batPct <= 20 ? Theme.danger : Theme.accent)
-                    }
-                }
+                    Item {
+                        visible: opacity > 0.01 && SystemTray.items.values.length > 0
+                        opacity: barWin.trayExpanded ? 1.0 : 0.0
+                        implicitHeight: 24
+                        implicitWidth: barWin.trayExpanded ? (trayRow.implicitWidth + 14) : 0
+                        clip: true
+                        Behavior on implicitWidth {
+                            NumberAnimation {
+                                duration: Theme.durationSpatialFast
+                                easing.type: Easing.Bezier
+                                easing.bezierCurve: Theme.curveSpatial
+                            }
+                        }
+                        Behavior on opacity {
+                            NumberAnimation {
+                                duration: Theme.durationEffectsFast
+                                easing.type: Easing.Bezier
+                                easing.bezierCurve: Theme.curveEffects
+                            }
+                        }
 
-                MouseArea { id: batMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleBattery() }
-            }
+                        // Soft floating glass capsule around expanded tray items
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: 12
+                            color: Theme.pillHoverBg
+                            border.width: 1
+                            border.color: Theme.pillBorder
+                        }
 
-            Rectangle { width: 1; height: 14; color: Theme.borderTranslucent }
-
-            RowLayout {
-                spacing: 6
-                Repeater {
-                    model: NiriState.workspaces
-                    delegate: Rectangle {
-                        required property var modelData
-                        readonly property bool active: modelData.is_active || modelData.is_focused
-                        implicitWidth: active ? 22 : 7
-                        implicitHeight: 7
-                        radius: 4
-                        color: active ? Theme.accent : Qt.rgba(Theme.textMuted.r, Theme.textMuted.g, Theme.textMuted.b, 0.45)
-                        Behavior on implicitWidth { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
-                        Behavior on color { ColorAnimation { duration: Theme.durationEffects } }
-                        MouseArea { anchors.fill: parent; anchors.margins: -5; cursorShape: Qt.PointingHandCursor; onClicked: NiriState.focusWorkspace(modelData.idx) }
-                    }
-                }
-            }
-
-            Rectangle { visible: barWin.activeIconSource !== ""; width: 1; height: 14; color: Theme.borderTranslucent }
-
-            Item {
-                visible: barWin.activeIconSource !== ""
-                implicitWidth: 20; implicitHeight: 20
-                IconImage { anchors.centerIn: parent; implicitSize: 17; source: barWin.activeIconSource }
-            }
-
-            RowLayout {
-                spacing: 4
-                Rectangle {
-                    implicitWidth: 22; implicitHeight: 22; radius: 7
-                    color: trayHover.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                    Behavior on color { ColorAnimation { duration: 120 } }
-                    Text { anchors.centerIn: parent; text: barWin.trayExpanded ? "󰅁" : "󰅂"; font.family: Theme.fontFamily; font.pixelSize: 14; color: barWin.trayExpanded ? Theme.accent : Theme.textMuted }
-                    MouseArea { id: trayHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: barWin.trayExpanded = !barWin.trayExpanded }
-                }
-
-                Item {
-                    visible: opacity > 0.01 && SystemTray.items.values.length > 0
-                    opacity: barWin.trayExpanded ? 1.0 : 0.0
-                    implicitHeight: 22
-                    implicitWidth: barWin.trayExpanded ? (trayRow.implicitWidth + 8) : 0
-                    clip: true
-                    Behavior on implicitWidth { NumberAnimation { duration: Theme.durationSpatialFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatial } }
-                    Behavior on opacity { NumberAnimation { duration: Theme.durationEffectsFast; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveEffects } }
-
-                    RowLayout {
-                        id: trayRow
-                        anchors.centerIn: parent; spacing: 8
-                        Repeater {
-                            model: SystemTray.items
-                            delegate: Item {
-                                id: trayItem
-                                required property var modelData
-                                implicitWidth: 18; implicitHeight: 18
-                                IconImage { anchors.centerIn: parent; implicitSize: 15; source: modelData.icon }
-                                MouseArea {
-                                    anchors.fill: parent; acceptedButtons: Qt.LeftButton | Qt.RightButton; cursorShape: Qt.PointingHandCursor
-                                    onClicked: mouse => {
-                                        if (mouse.button === Qt.RightButton && modelData.hasMenu) {
-                                            const pt = trayItem.mapToItem(null, 0, trayItem.height + 6);
-                                            modelData.display(barWin, Math.round(pt.x), Math.round(pt.y));
-                                        } else if (mouse.button === Qt.LeftButton) modelData.activate();
-                                        else modelData.secondaryActivate();
+                        RowLayout {
+                            id: trayRow
+                            anchors.centerIn: parent; spacing: 8
+                            Repeater {
+                                model: SystemTray.items
+                                delegate: Item {
+                                    id: trayItem
+                                    required property var modelData
+                                    implicitWidth: 18; implicitHeight: 18
+                                    scale: trayM.containsMouse ? 1.2 : 1.0
+                                    Behavior on scale {
+                                        NumberAnimation {
+                                            duration: Theme.durationSpatialFast
+                                            easing.type: Easing.Bezier
+                                            easing.bezierCurve: Theme.curveSpatialFast
+                                        }
+                                    }
+                                    IconImage { anchors.centerIn: parent; implicitSize: 15; source: modelData.icon }
+                                    MouseArea {
+                                        id: trayM
+                                        anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.LeftButton | Qt.RightButton; cursorShape: Qt.PointingHandCursor
+                                        onClicked: mouse => {
+                                            if (mouse.button === Qt.RightButton && modelData.hasMenu) {
+                                                const pt = trayItem.mapToItem(null, 0, trayItem.height + 6);
+                                                modelData.display(barWin, Math.round(pt.x), Math.round(pt.y));
+                                            } else if (mouse.button === Qt.LeftButton) modelData.activate();
+                                            else modelData.secondaryActivate();
+                                        }
                                     }
                                 }
                             }
@@ -319,205 +402,262 @@ PanelWindow {
                     }
                 }
             }
-        }
 
-        // === CENTER: Single-Line Clock — Date (left) · Time (right) ===
-        Rectangle {
-            anchors.centerIn: parent
-            implicitHeight: 34
-            implicitWidth: clkCol.implicitWidth + 16
-            radius: 8
-            color: clkMouse.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-            Behavior on color { ColorAnimation { duration: 140 } }
-
-            RowLayout {
-                id: clkCol
-                anchors.centerIn: parent; spacing: 10
-                Text { text: barWin.dateStr; font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true; color: Theme.accent }
-                Text { text: barWin.timeStr; font.family: Theme.fontFamily; font.pixelSize: 13; font.bold: true; color: Theme.text }
-            }
-            MouseArea { id: clkMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleCalendar() }
-        }
-
-        // === RIGHT: [Media Action Feedback] · [Music-Only Media + Cava BG] · [Compact RAM Chip] · [Home Gear] ===
-        RowLayout {
-            anchors.right: parent.right
-            anchors.rightMargin: 10
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 7
-
-            // Mini Media Action Feedback Icon (Play/Pause/Next/Prev) to the left of Media Viewer
-            Item {
-                visible: opacity > 0.01
-                opacity: barWin.mediaActionVisible ? 1.0 : 0.0
-                implicitWidth: barWin.mediaActionVisible ? 22 : 0
+            // === CENTER: Floating Single-Line Clock — Date · Time ===
+            FloatingGlassPill {
+                anchors.centerIn: parent
                 implicitHeight: 22
-                clip: true
-
-                Behavior on implicitWidth { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                Behavior on opacity { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-
-                Rectangle {
-                    anchors.centerIn: parent
-                    width: 22; height: 22; radius: 7
-                    color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.22)
-                    border.width: 1
-                    border.color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.65)
-                    scale: barWin.mediaActionVisible ? 1.0 : 0.72
-                    Behavior on scale { NumberAnimation { duration: 150; easing.type: Easing.OutBack } }
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: barWin.mediaActionIcon
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                        color: Theme.accent
-                    }
-                }
-            }
-
-            // Music-Only Ghost Media Viewer with Cava Visualizer BEHIND thumbnail & title
-            Item {
-                visible: barWin.activeMedia !== null
-                implicitHeight: 26
-                implicitWidth: Math.min(185, mediaRow.implicitWidth + 14)
-                clip: true
-
-                // Subtle Cava Audio Visualizer bars seamlessly BEHIND thumbnail & title
-                Row {
-                    visible: barWin.musicPlaying
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.bottom: parent.bottom
-                    anchors.leftMargin: 4
-                    anchors.rightMargin: 4
-                    height: 22
-                    spacing: 2
-
-                    Repeater {
-                        model: 16
-                        delegate: Rectangle {
-                            required property int index
-                            readonly property int val: barWin.cavaBars[index] || 0
-                            width: Math.max(2, (parent.width - 30) / 16)
-                            height: Math.max(2, (val / 100) * 20)
-                            anchors.bottom: parent.bottom
-                            radius: 1.5
-                            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.28)
-                            Behavior on height { NumberAnimation { duration: 60 } }
-                        }
-                    }
-                }
-
-                // Hover tint
-                Rectangle {
-                    anchors.fill: parent; radius: 8
-                    color: medM.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                    Behavior on color { ColorAnimation { duration: 140 } }
-                }
+                implicitWidth: clkCol.implicitWidth + 16
+                hovered: clkMouse.containsMouse
+                active: barWin.calendarActive
+                pressed: clkMouse.pressed
 
                 RowLayout {
-                    id: mediaRow
-                    anchors.fill: parent
-                    anchors.leftMargin: 6; anchors.rightMargin: 8
-                    spacing: 6
-
-                    Rectangle {
-                        implicitWidth: 18; implicitHeight: 18; radius: 5; clip: true
-                        color: Theme.surfaceTranslucent
-                        Image {
-                            anchors.fill: parent
-                            source: barWin.activeMedia && barWin.activeMedia.trackArtUrl ? barWin.activeMedia.trackArtUrl : ""
-                            fillMode: Image.PreserveAspectCrop
-                        }
-                        Text {
-                            visible: !barWin.activeMedia || !barWin.activeMedia.trackArtUrl
-                            anchors.centerIn: parent; text: "󰎆"; font.family: Theme.fontFamily; font.pixelSize: 10; color: Theme.accent
-                        }
-                    }
-
+                    id: clkCol
+                    anchors.centerIn: parent; spacing: 8
                     Text {
-                        Layout.maximumWidth: 144
-                        elide: Text.ElideRight
-                        text: barWin.activeMedia ? (barWin.activeMedia.trackTitle || "Music") : ""
-                        font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: Theme.text
+                        text: barWin.dateStr
+                        font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true
+                        color: barWin.barInk
+                        style: Text.Raised; styleColor: Theme.textShadow
+                    }
+                    Text {
+                        text: "·"
+                        font.family: Theme.fontFamily; font.pixelSize: 12; font.bold: true
+                        color: Qt.rgba(1, 1, 1, 0.55)
+                    }
+                    Text {
+                        text: barWin.timeStr
+                        font.family: Theme.fontFamily; font.pixelSize: 13; font.bold: true
+                        color: barWin.barInk
+                        style: Text.Raised; styleColor: Theme.textShadow
                     }
                 }
-
-                MouseArea { id: medM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleMedia() }
+                MouseArea { id: clkMouse; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleCalendar() }
             }
 
-            // AI Usage icon (between Media Viewer and System Monitor) — minimalist single glyph
-            Rectangle {
-                implicitWidth: 24; implicitHeight: 24; radius: 7
-                color: aiM.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                Behavior on color { ColorAnimation { duration: 140 } }
-                Text { anchors.centerIn: parent; text: "󰚩"; font.family: Theme.fontFamily; font.pixelSize: 15; color: Theme.accent }
-                MouseArea { id: aiM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleAi() }
-            }
+            // === RIGHT: [Media Action] · [Music + Cava] · [AI] · [Software] · [RAM] · [Home] ===
+            RowLayout {
+                anchors.right: parent.right
+                anchors.rightMargin: 14
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 6
 
-            // Software Manager icon (right next to the AI button)
-            Rectangle {
-                implicitWidth: 24; implicitHeight: 24; radius: 7
-                color: swM.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                Behavior on color { ColorAnimation { duration: 140 } }
-                Text { anchors.centerIn: parent; text: "󰏖"; font.family: Theme.fontFamily; font.pixelSize: 14; color: Theme.accent }
-                MouseArea { id: swM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleSoftware() }
-            }
-
-            // Compact RAM-Chip System Monitor Icon (Accent purple + crisp readable number inside!)
-            Rectangle {
-                implicitWidth: 28; implicitHeight: 24; radius: 7
-                color: monM.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                Behavior on color { ColorAnimation { duration: 140 } }
-
+                // Mini Media Action Feedback Icon (Play/Pause/Next/Prev)
                 Item {
-                    anchors.centerIn: parent
-                    width: 22; height: 17
+                    visible: opacity > 0.01
+                    opacity: barWin.mediaActionVisible ? 1.0 : 0.0
+                    implicitWidth: barWin.mediaActionVisible ? 22 : 0
+                    implicitHeight: 22
+                    clip: true
 
-                    Row {
-                        anchors.horizontalCenter: parent.horizontalCenter; anchors.top: parent.top; spacing: 3
-                        Repeater { model: 3; Rectangle { width: 1.5; height: 2; color: Theme.accent; opacity: 0.75 } }
+                    Behavior on implicitWidth {
+                        NumberAnimation {
+                            duration: Theme.durationSpatialFast
+                            easing.type: Easing.Bezier
+                            easing.bezierCurve: Theme.curveSpatial
+                        }
                     }
-                    Row {
-                        anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; spacing: 3
-                        Repeater { model: 3; Rectangle { width: 1.5; height: 2; color: Theme.accent; opacity: 0.75 } }
+                    Behavior on opacity {
+                        NumberAnimation {
+                            duration: Theme.durationEffectsFast
+                            easing.type: Easing.Bezier
+                            easing.bezierCurve: Theme.curveEffects
+                        }
                     }
 
                     Rectangle {
                         anchors.centerIn: parent
-                        width: 22; height: 13
-                        radius: 3.5; clip: true
-                        color: Theme.bg
-                        border.width: 1.1
-                        border.color: Theme.accent
-
-                        Rectangle {
-                            anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
-                            width: parent.width * Math.min(1, barWin.ramPct / 100)
-                            color: Qt.rgba(Theme.accent.r, Theme.accent.g, Theme.accent.b, 0.32)
-                            Behavior on width { NumberAnimation { duration: 300 } }
+                        width: 22; height: 22; radius: 11
+                        color: Qt.rgba(1, 1, 1, 0.16)
+                        border.width: 1
+                        border.color: Qt.rgba(1, 1, 1, 0.45)
+                        scale: barWin.mediaActionVisible ? 1.0 : 0.78
+                        Behavior on scale {
+                            NumberAnimation {
+                                duration: Theme.durationSpatialFast
+                                easing.type: Easing.Bezier
+                                easing.bezierCurve: Theme.curveSpatial
+                            }
                         }
 
                         Text {
                             anchors.centerIn: parent
-                            text: String(barWin.ramPct)
-                            font.family: Theme.fontFamily; font.pixelSize: 8; font.bold: true
-                            color: Theme.text
+                            text: barWin.mediaActionIcon
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            color: barWin.barInk
+                            style: Text.Raised; styleColor: Theme.textShadow
                         }
                     }
                 }
 
-                MouseArea { id: monM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleMonitor() }
-            }
+                // Music-Only Floating Media Viewer with Cava Visualizer BEHIND thumbnail & title
+                Item {
+                    visible: barWin.activeMedia !== null
+                    implicitHeight: 22
+                    implicitWidth: Math.min(190, mediaRow.implicitWidth + 14)
+                    scale: medM.pressed ? 0.94 : (medM.containsMouse ? 1.2 : 1.0)
+                    transformOrigin: Item.Center
 
-            // Home / Settings Gear Icon (Unified Accent Color!)
-            Rectangle {
-                implicitWidth: 24; implicitHeight: 24; radius: 7
-                color: homeM.containsMouse ? Qt.rgba(Theme.text.r, Theme.text.g, Theme.text.b, 0.08) : "transparent"
-                Behavior on color { ColorAnimation { duration: 140 } }
-                Text { anchors.centerIn: parent; text: "󰒓"; font.family: Theme.fontFamily; font.pixelSize: 14; color: Theme.accent }
-                MouseArea { id: homeM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleHome() }
+                    Behavior on scale {
+                        NumberAnimation {
+                            duration: Theme.durationSpatialFast
+                            easing.type: Easing.Bezier
+                            easing.bezierCurve: Theme.curveSpatialFast
+                        }
+                    }
+
+                    // Subtle Cava Audio Visualizer bars seamlessly BEHIND thumbnail & title
+                    Row {
+                        visible: barWin.musicPlaying
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 8
+                        anchors.bottomMargin: 2
+                        height: 18
+                        spacing: 2
+
+                        Repeater {
+                            model: 16
+                            delegate: Rectangle {
+                                required property int index
+                                readonly property int val: barWin.cavaBars[index] || 0
+                                width: Math.max(2, (parent.width - 30) / 16)
+                                height: Math.max(2, (val / 100) * 16)
+                                anchors.bottom: parent.bottom
+                                radius: 1.5
+                                color: Qt.rgba(1, 1, 1, 0.30)
+                                Behavior on height { NumberAnimation { duration: 60 } }
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        id: mediaRow
+                        anchors.fill: parent
+                        anchors.leftMargin: 6; anchors.rightMargin: 8
+                        spacing: 6
+
+                        Rectangle {
+                            implicitWidth: 18; implicitHeight: 18; radius: 6; clip: true
+                            color: Theme.surfaceWell
+                            border.width: 0.8
+                            border.color: Theme.pillBorder
+                            Image {
+                                anchors.fill: parent
+                                source: barWin.activeMedia && barWin.activeMedia.trackArtUrl ? barWin.activeMedia.trackArtUrl : ""
+                                fillMode: Image.PreserveAspectCrop
+                            }
+                            Text {
+                                visible: !barWin.activeMedia || !barWin.activeMedia.trackArtUrl
+                                anchors.centerIn: parent; text: "󰎆"; font.family: Theme.fontFamily; font.pixelSize: 10; color: barWin.barInk
+                            }
+                        }
+
+                        Text {
+                            Layout.maximumWidth: 144
+                            elide: Text.ElideRight
+                            text: barWin.activeMedia ? (barWin.activeMedia.trackTitle || "Music") : ""
+                            font.family: Theme.fontFamily; font.pixelSize: 11; font.bold: true; color: barWin.barInk
+                            style: Text.Raised; styleColor: Theme.textShadow
+                        }
+                    }
+
+                    MouseArea { id: medM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleMedia() }
+                }
+
+                // AI Usage icon
+                FloatingGlassPill {
+                    implicitWidth: 24; implicitHeight: 22
+                    hovered: aiM.containsMouse
+                    active: barWin.aiActive
+                    pressed: aiM.pressed
+                    Text {
+                        anchors.centerIn: parent; text: "󰚩"
+                        font.family: Theme.fontFamily; font.pixelSize: 15; color: barWin.barInk
+                        style: Text.Raised; styleColor: Theme.textShadow
+                    }
+                    MouseArea { id: aiM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleAi() }
+                }
+
+                // Software Manager icon
+                FloatingGlassPill {
+                    implicitWidth: 24; implicitHeight: 22
+                    hovered: swM.containsMouse
+                    active: barWin.softwareActive
+                    pressed: swM.pressed
+                    Text {
+                        anchors.centerIn: parent; text: "󰏖"
+                        font.family: Theme.fontFamily; font.pixelSize: 14; color: barWin.barInk
+                        style: Text.Raised; styleColor: Theme.textShadow
+                    }
+                    MouseArea { id: swM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleSoftware() }
+                }
+
+                // Compact RAM-Chip System Monitor Icon
+                FloatingGlassPill {
+                    implicitWidth: 28; implicitHeight: 22
+                    hovered: monM.containsMouse
+                    active: barWin.monitorActive
+                    pressed: monM.pressed
+
+                    Item {
+                        anchors.centerIn: parent
+                        width: 22; height: 17
+
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter; anchors.top: parent.top; spacing: 3
+                            Repeater { model: 3; Rectangle { width: 1.5; height: 2; color: barWin.barInk; opacity: 0.85 } }
+                        }
+                        Row {
+                            anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom; spacing: 3
+                            Repeater { model: 3; Rectangle { width: 1.5; height: 2; color: barWin.barInk; opacity: 0.85 } }
+                        }
+
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 22; height: 13
+                            radius: 3.5; clip: true
+                            color: Theme.surfaceWell
+                            border.width: 1.1
+                            border.color: barWin.barInk
+
+                            Rectangle {
+                                anchors.left: parent.left; anchors.top: parent.top; anchors.bottom: parent.bottom
+                                width: parent.width * Math.min(1, barWin.ramPct / 100)
+                                color: Qt.rgba(1, 1, 1, 0.30)
+                                Behavior on width { NumberAnimation { duration: 280; easing.type: Easing.Bezier; easing.bezierCurve: Theme.curveSpatialFast } }
+                            }
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: String(barWin.ramPct)
+                                font.family: Theme.fontFamily; font.pixelSize: 8; font.bold: true
+                                color: barWin.barInk
+                                style: Text.Raised; styleColor: Theme.textShadow
+                            }
+                        }
+                    }
+
+                    MouseArea { id: monM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleMonitor() }
+                }
+
+                // Home / Settings Gear Icon
+                FloatingGlassPill {
+                    implicitWidth: 24; implicitHeight: 22
+                    hovered: homeM.containsMouse
+                    active: barWin.homeActive
+                    pressed: homeM.pressed
+                    Text {
+                        anchors.centerIn: parent; text: "󰒓"
+                        font.family: Theme.fontFamily; font.pixelSize: 14; color: barWin.barInk
+                        style: Text.Raised; styleColor: Theme.textShadow
+                    }
+                    MouseArea { id: homeM; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onPressed: barWin.toggleHome() }
+                }
             }
         }
     }
